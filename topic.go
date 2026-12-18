@@ -307,9 +307,8 @@ func newTopic(o Observer, name string) *pubsubTopic {
 		o = NoopObserver{}
 	}
 	return &pubsubTopic{
-		subscriptions: make([]*subscription, 0),
-		observer:      o,
-		name:          name,
+		observer: o,
+		name:     name,
 	}
 }
 
