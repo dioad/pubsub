@@ -139,15 +139,18 @@ func sendWithTimeout(ch chan any, m any) bool {
 }
 
 // publishWithSendFunc publishes messages using the provided send function.
-// OnDrop is called after releasing the lock so that a slow observer cannot
-// deadlock by attempting to subscribe or unsubscribe inside its callback.
+// Observer callbacks are never invoked while the topic lock is held, so an
+// observer may safely subscribe or unsubscribe from inside a callback.
 func (t *pubsubTopic) publishWithSendFunc(msg []any, send sendFunc) (int, int) {
+	for _, m := range msg {
+		t.observer.OnPublish(t.name, m)
+	}
+
 	t.mu.RLock()
 	name := t.name
 	successCount := 0
 	var drops []any
 	for _, m := range msg {
-		t.observer.OnPublish(t.name, m)
 		for _, ch := range t.subscriptions {
 			if send(ch, m) {
 				successCount++
@@ -198,11 +201,6 @@ func (t *pubsubTopic) subscribeWithBuffer(size int) chan any {
 // prevents a race where a publish between subscribe and history-replay would deliver
 // the same message twice (once live, once from history).
 func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.observer.OnSubscribe(t.name)
-
 	ch := make(chan any, size)
 	for _, m := range history {
 		select {
@@ -210,7 +208,12 @@ func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
 		default:
 		}
 	}
+
+	t.mu.Lock()
 	t.subscriptions = append(t.subscriptions, ch)
+	t.mu.Unlock()
+
+	t.observer.OnSubscribe(t.name)
 	return ch
 }
 
@@ -236,36 +239,43 @@ func (t *pubsubTopic) SubscribeUnbuffered() <-chan any {
 // Unsubscribe removes a channel from the list of subscribers and closes the channel.
 // After unsubscribing, the channel will be closed.
 func (t *pubsubTopic) Unsubscribe(ch <-chan any) {
+	if !t.removeAndClose(ch) {
+		return
+	}
+	t.observer.OnUnsubscribe(t.name)
+}
+
+// removeAndClose removes ch from the subscriptions and closes it while holding
+// the lock, reporting whether ch was subscribed.
+func (t *pubsubTopic) removeAndClose(ch <-chan any) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.removeAndClose(ch)
-}
-
-// removeAndClose removes ch from the subscriptions and closes it.
-// The caller must hold t.mu for writing.
-func (t *pubsubTopic) removeAndClose(ch <-chan any) {
 	for i, sub := range t.subscriptions {
 		if ch == sub {
-			t.observer.OnUnsubscribe(t.name)
 			t.subscriptions = append(t.subscriptions[:i], t.subscriptions[i+1:]...)
 			close(sub)
-			break
+			return true
 		}
 	}
+	return false
 }
 
 // Shutdown closes all subscriptions with context for timeout support.
 func (t *pubsubTopic) Shutdown(ctx context.Context) {
+	closed := t.closeSubscriptions(ctx)
+	for range closed {
+		t.observer.OnUnsubscribe(t.name)
+	}
+}
+
+// closeSubscriptions closes every subscription it reaches before ctx is done,
+// keeps the rest registered, and returns how many it closed.
+func (t *pubsubTopic) closeSubscriptions(ctx context.Context) int {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	t.closeSubscriptions(ctx)
-}
-
-// closeSubscriptions closes every subscription it reaches before ctx is done and
-// keeps the rest registered. The caller must hold t.mu for writing.
-func (t *pubsubTopic) closeSubscriptions(ctx context.Context) {
+	closed := 0
 	remaining := t.subscriptions[:0]
 	for _, sub := range t.subscriptions {
 		select {
@@ -273,10 +283,11 @@ func (t *pubsubTopic) closeSubscriptions(ctx context.Context) {
 			remaining = append(remaining, sub)
 		default:
 			close(sub)
-			t.observer.OnUnsubscribe(t.name)
+			closed++
 		}
 	}
 	t.subscriptions = remaining
+	return closed
 }
 
 // Close shuts down the topic and closes all subscription channels.

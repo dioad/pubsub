@@ -19,13 +19,15 @@ import (
 
 // recordingObserver records every callback and runs optional hooks.
 type recordingObserver struct {
-	mu            sync.Mutex
-	publishes     int
-	drops         int
-	subscribes    int
-	unsubscribes  int
-	onPublishHook func()
-	onDropHook    func()
+	mu                sync.Mutex
+	publishes         int
+	drops             int
+	subscribes        int
+	unsubscribes      int
+	onPublishHook     func()
+	onDropHook        func()
+	onSubscribeHook   func()
+	onUnsubscribeHook func()
 }
 
 func (o *recordingObserver) OnPublish(_ string, _ any) {
@@ -50,14 +52,22 @@ func (o *recordingObserver) OnDrop(_ string, _ any) {
 
 func (o *recordingObserver) OnSubscribe(_ string) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.subscribes++
+	hook := o.onSubscribeHook
+	o.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 func (o *recordingObserver) OnUnsubscribe(_ string) {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.unsubscribes++
+	hook := o.onUnsubscribeHook
+	o.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
 }
 
 type observerCounts struct {
@@ -345,37 +355,88 @@ func TestCharacterize_Unsubscribe_UnknownChannel(t *testing.T) {
 	assert.Zero(t, obs.counts().Unsubscribes)
 }
 
-// QUIRK: OnPublish (and OnSubscribe/OnUnsubscribe) run while the topic lock is
-// held, but OnDrop runs after it is released. An observer that re-enters the
-// topic from OnPublish can therefore deadlock; from OnDrop it cannot.
-func TestCharacterize_ObserverLockScope(t *testing.T) {
+// Observer callbacks run after the topic lock is released, so an observer can
+// re-enter the topic from any callback without deadlocking.
+func TestObserverCallbacks_RunOutsideTopicLock(t *testing.T) {
 	t.Parallel()
 
 	obs := &recordingObserver{}
 	topic := newTopic(obs, "t")
+
+	lockHeld := func() bool {
+		if topic.mu.TryLock() {
+			topic.mu.Unlock()
+			return false
+		}
+		return true
+	}
+
+	var heldDuringPublish, heldDuringDrop, heldDuringSubscribe, heldDuringUnsubscribe bool
+	obs.onPublishHook = func() { heldDuringPublish = lockHeld() }
+	obs.onDropHook = func() { heldDuringDrop = lockHeld() }
+	obs.onSubscribeHook = func() { heldDuringSubscribe = lockHeld() }
+	obs.onUnsubscribeHook = func() { heldDuringUnsubscribe = lockHeld() }
+
+	ch := topic.SubscribeWithBuffer(0)
+	topic.Publish("a")
+	topic.Unsubscribe(ch)
 	topic.SubscribeWithBuffer(0)
+	topic.Close()
 
-	var lockedDuringPublish, lockedDuringDrop bool
-	obs.onPublishHook = func() {
-		if topic.mu.TryLock() {
-			topic.mu.Unlock()
-			return
-		}
-		lockedDuringPublish = true
+	assert.False(t, heldDuringPublish, "OnPublish")
+	assert.False(t, heldDuringDrop, "OnDrop")
+	assert.False(t, heldDuringSubscribe, "OnSubscribe")
+	assert.False(t, heldDuringUnsubscribe, "OnUnsubscribe")
+}
+
+func TestObserverCallbacks_MayReenterTopic(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(topic Topic, obs *recordingObserver){
+		"OnPublish subscribes": func(topic Topic, obs *recordingObserver) {
+			obs.onPublishHook = func() { topic.SubscribeWithBuffer(1) }
+			topic.Publish("a")
+		},
+		"OnSubscribe unsubscribes": func(topic Topic, obs *recordingObserver) {
+			var ch <-chan any
+			obs.onSubscribeHook = func() {
+				if ch != nil {
+					topic.Unsubscribe(ch)
+				}
+			}
+			ch = topic.Subscribe()
+			topic.Subscribe()
+		},
+		"OnUnsubscribe subscribes": func(topic Topic, obs *recordingObserver) {
+			obs.onUnsubscribeHook = func() { topic.SubscribeWithBuffer(1) }
+			topic.Unsubscribe(topic.Subscribe())
+		},
+		"OnUnsubscribe publishes during shutdown": func(topic Topic, obs *recordingObserver) {
+			obs.onUnsubscribeHook = func() { topic.Publish("x") }
+			topic.Subscribe()
+			topic.Close()
+		},
 	}
-	obs.onDropHook = func() {
-		if topic.mu.TryLock() {
-			topic.mu.Unlock()
-			return
-		}
-		lockedDuringDrop = true
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obs := &recordingObserver{}
+			topic := NewTopic(WithTopicObserver(obs))
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				run(topic, obs)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(2 * time.Second):
+				t.Fatal("observer callback deadlocked on the topic lock")
+			}
+		})
 	}
-
-	res := topic.Publish("a")
-
-	assert.Equal(t, 1, res.Drops)
-	assert.True(t, lockedDuringPublish, "OnPublish runs under the topic lock")
-	assert.False(t, lockedDuringDrop, "OnDrop runs after the topic lock is released")
 }
 
 // QUIRK: PublishReliable keeps the topic read lock for the whole blocking send,
