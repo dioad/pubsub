@@ -60,6 +60,7 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | Safety net | My history fix `e04afbe` leaked the read lock when the history store panics; found while characterizing and fixed in `ba0665d` | Regression of my own, fixed at once rather than ledgered |
 | 2026-12-18 | Safety net | The ring buffer panics and the wildcard double publish were pinned and ledgered; the user then asked for both to be fixed | Found-bug rule; fixes are separate behavior commits |
 | 2026-12-18 | Safety net | Docs draft was shown and signed off before writing (Operating Rule 6 followed) | User: "write the docs commit" |
+| 2026-12-18 | Safety net | Fixed the ring buffer panics (`da4909f`) and the wildcard double publish (`04695a6`), each its own behavior commit with the pinned quirk tests replaced | User: "fix P1 and P2". The ring buffer fix costs about 13ns per lock-free publish; the alternative (no wrapper) cannot hold nil or mixed types in `atomic.Value` |
 
 ## Next Actions
 | Action | Owner | Priority |
