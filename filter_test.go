@@ -493,20 +493,31 @@ func TestMerge_NoInputsClosesImmediately(t *testing.T) {
 
 // A closed input is dropped from the merge; the others keep flowing, and the
 // output closes only when every input has closed.
-func TestMerge_OneClosedInputDoesNotStopTheOthers(t *testing.T) {
+// A closed input is dropped from the merge; the others keep flowing, and the
+// output closes only when every input has closed. Which ready case reflect.Select
+// picks is random, so repeat until a wrong removal or an early exit would show.
+func TestMerge_ClosedInputIsRemovedAndTheOthersKeepFlowing(t *testing.T) {
 	t.Parallel()
-	first := make(chan any)
-	second := make(chan any)
-	merged := Merge[string](first, second)
 
-	close(first)
-	second <- "still flowing"
+	for range 40 {
+		first, second, third := make(chan any), make(chan any), make(chan any)
+		merged := Merge[string](first, second, third)
 
-	assert.Equal(t, []string{"still flowing"}, receiveN(t, merged, 1))
+		close(first)
+		for _, ch := range []chan any{second, third} {
+			select {
+			case ch <- "flowing":
+			case <-time.After(hangTimeout):
+				require.FailNow(t, "a closed input stopped the remaining inputs being merged")
+			}
+		}
+		assert.ElementsMatch(t, []string{"flowing", "flowing"}, receiveN(t, merged, 2))
 
-	close(second)
-	_, open := <-merged
-	assert.False(t, open)
+		close(second)
+		close(third)
+		_, open := <-merged
+		require.False(t, open, "the output closes once every input has closed")
+	}
 }
 
 func TestMerge_DropsWhenTheOutputIsFull(t *testing.T) {
