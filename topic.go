@@ -108,6 +108,36 @@ type pubsubTopic struct {
 // Returns true if the message was sent successfully.
 type sendFunc func(ch chan any, m any) bool
 
+const (
+	// reliableSendTimeout bounds how long PublishReliable waits on each subscriber.
+	reliableSendTimeout = 100 * time.Millisecond
+
+	// defaultSubscriberBuffer is the buffer size used by Subscribe on a topic without history.
+	defaultSubscriberBuffer = 1
+)
+
+// sendNonBlocking delivers m to ch if there is room and reports whether it did.
+func sendNonBlocking(ch chan any, m any) bool {
+	select {
+	case ch <- m:
+		return true
+	default:
+		return false
+	}
+}
+
+// sendWithTimeout delivers m to ch, waiting up to reliableSendTimeout, and reports whether it did.
+func sendWithTimeout(ch chan any, m any) bool {
+	timer := time.NewTimer(reliableSendTimeout)
+	defer timer.Stop()
+	select {
+	case ch <- m:
+		return true
+	case <-timer.C:
+		return false
+	}
+}
+
 // publishWithSendFunc publishes messages using the provided send function.
 // OnDrop is called after releasing the lock so that a slow observer cannot
 // deadlock by attempting to subscribe or unsubscribe inside its callback.
@@ -137,14 +167,7 @@ func (t *pubsubTopic) publishWithSendFunc(msg []any, send sendFunc) (int, int) {
 // Publish publishes a message to the topic.
 // Uses a non-blocking send to prevent deadlocks if a subscriber is not reading.
 func (t *pubsubTopic) Publish(msg ...any) PublishResult {
-	deliveries, drops := t.publishWithSendFunc(msg, func(ch chan any, m any) bool {
-		select {
-		case ch <- m:
-			return true
-		default:
-			return false
-		}
-	})
+	deliveries, drops := t.publishWithSendFunc(msg, sendNonBlocking)
 	return PublishResult{Deliveries: deliveries, Drops: drops}
 }
 
@@ -152,16 +175,7 @@ func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 // This ensures messages are delivered even to unbuffered channels, but may block briefly.
 // Returns the number of subscribers that successfully received the message.
 func (t *pubsubTopic) PublishReliable(msg ...any) int {
-	deliveries, _ := t.publishWithSendFunc(msg, func(ch chan any, m any) bool {
-		timer := time.NewTimer(100 * time.Millisecond)
-		defer timer.Stop()
-		select {
-		case ch <- m:
-			return true
-		case <-timer.C:
-			return false
-		}
-	})
+	deliveries, _ := t.publishWithSendFunc(msg, sendWithTimeout)
 	return deliveries
 }
 
@@ -217,7 +231,7 @@ func (t *pubsubTopic) SubscribeFunc(f func(msg any)) <-chan any {
 // Subscribe returns a channel that will receive messages published to the topic.
 // Uses a small buffer to prevent message loss with non-blocking sends.
 func (t *pubsubTopic) Subscribe() <-chan any {
-	return t.subscribeWithBuffer(1)
+	return t.subscribeWithBuffer(defaultSubscriberBuffer)
 }
 
 // SubscribeUnbuffered returns an unbuffered channel that will receive messages.

@@ -85,6 +85,10 @@ func (h *ringBufferHistory) Cap() int {
 	return h.rb.Cap()
 }
 
+// historyBurstFactor sizes a history subscription's buffer as a multiple of the
+// history capacity, leaving room for live messages that arrive during replay.
+const historyBurstFactor = 2
+
 // topicWithHistory implements the Topic interface and maintains a history
 // of published messages using the provided history store.
 type topicWithHistory struct {
@@ -131,7 +135,7 @@ func (t *topicWithHistory) PublishReliable(msg ...any) int {
 // The channel buffer is sized to history capacity plus a small burst allowance
 // so that history replay and concurrent live messages do not block each other.
 func (t *topicWithHistory) Subscribe() <-chan any {
-	return t.subscribeWithBuffer(t.history.Cap() * 2)
+	return t.subscribeWithBuffer(t.history.Cap() * historyBurstFactor)
 }
 
 // SubscribeWithBuffer returns a channel with a custom buffer size.
