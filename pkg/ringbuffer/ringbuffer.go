@@ -18,8 +18,13 @@ type RingBuffer struct {
 
 // entry wraps a stored message. atomic.Value rejects nil and rejects a store
 // whose concrete type differs from the previous one; storing every message as
-// the same entry type lets a buffer hold anything, nil included.
-type entry struct{ msg any }
+// the same entry type lets a buffer hold anything, nil included. seq is the
+// position the message was pushed at, which lets Latest tell a slot that has been
+// overwritten, or claimed but not yet written, from the one it expected.
+type entry struct {
+	seq uint64
+	msg any
+}
 
 // New creates a new ring buffer with the specified capacity.
 func New(size int) *RingBuffer {
@@ -41,7 +46,7 @@ func (rb *RingBuffer) Push(msg any) {
 	idx := int(pos % rb.size) // #nosec G115 -- result is always < rb.size, which originated from a validated int
 
 	// Store the message
-	rb.buffer[idx].Store(entry{msg: msg})
+	rb.buffer[idx].Store(entry{seq: pos, msg: msg})
 
 	// Update count (capped at size)
 	for {
@@ -81,6 +86,35 @@ func (rb *RingBuffer) GetAll() []any {
 	}
 
 	return result
+}
+
+// Version returns the number of messages ever pushed. It is unchanged while no
+// Push is running, so two equal readings with no Push in flight between them
+// bracket a period in which the contents did not change.
+func (rb *RingBuffer) Version() uint64 {
+	return rb.writePos.Load()
+}
+
+// Latest returns up to limit of the most recent messages, oldest first, together
+// with the Version they are consistent with. Unlike GetAll it is exact: ok is
+// false, and nothing is returned, if a concurrent Push claimed or overwrote one
+// of the slots being read, in which case the caller can try again.
+func (rb *RingBuffer) Latest(limit int) ([]any, uint64, bool) {
+	version := rb.writePos.Load()
+	n := min(version, rb.size, uint64(max(limit, 0))) // #nosec G115 -- limit is clamped to be non-negative
+	if n == 0 {
+		return nil, version, true
+	}
+
+	msgs := make([]any, 0, n)
+	for seq := version - n; seq < version; seq++ {
+		stored, written := rb.buffer[seq%rb.size].Load().(entry)
+		if !written || stored.seq != seq {
+			return nil, 0, false
+		}
+		msgs = append(msgs, stored.msg)
+	}
+	return msgs, version, true
 }
 
 // Len returns the current number of messages in the buffer.
