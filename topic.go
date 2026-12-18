@@ -157,13 +157,22 @@ func (t *pubsubTopic) notifyDrops(drops []any) {
 func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 	t.notifyPublish(msg)
 
-	t.mu.RLock()
-	deliveries, drops := deliver(t.subscriptions, msg, sendNonBlocking)
-	t.record(msg)
-	t.mu.RUnlock()
+	deliveries, drops := t.deliverAndRecord(msg)
 
 	t.notifyDrops(drops)
 	return PublishResult{Deliveries: deliveries, Drops: len(drops)}
+}
+
+// deliverAndRecord delivers msg without blocking and records it in the history,
+// all under the read lock. The lock is released by defer so that a panic from
+// the history store cannot leave the topic locked.
+func (t *pubsubTopic) deliverAndRecord(msg []any) (int, []any) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	deliveries, drops := deliver(t.subscriptions, msg, sendNonBlocking)
+	t.record(msg)
+	return deliveries, drops
 }
 
 // PublishReliable publishes a message to the topic using blocking sends with timeout.
@@ -176,14 +185,22 @@ func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 func (t *pubsubTopic) PublishReliable(msg ...any) int {
 	t.notifyPublish(msg)
 
-	t.mu.RLock()
-	subs := t.subscriptions
-	t.record(msg)
-	t.mu.RUnlock()
-	deliveries, drops := deliver(subs, msg, sendWithTimeout)
+	deliveries, drops := deliver(t.snapshotAndRecord(msg), msg, sendWithTimeout)
 
 	t.notifyDrops(drops)
 	return deliveries
+}
+
+// snapshotAndRecord returns the current subscriptions and records msg in the
+// history under the same read lock, so a subscriber joining concurrently either
+// is in the snapshot or finds msg in its replay. The lock is released by defer
+// for the same reason as in deliverAndRecord.
+func (t *pubsubTopic) snapshotAndRecord(msg []any) []*subscription {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+
+	t.record(msg)
+	return t.subscriptions
 }
 
 // record stores msg in the history, if the topic has one.

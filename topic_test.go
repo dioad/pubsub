@@ -523,3 +523,35 @@ func TestTopic_History_ConcurrentSubscribersSeeEveryMessageExactlyOnce(t *testin
 		})
 	}
 }
+
+// A panic while recording history (a lock-free store rejects nil) must not
+// leave the topic locked: the caller may recover, and the topic must stay usable.
+func TestTopic_Publish_PanicWhileRecordingHistoryDoesNotLeaveTheTopicLocked(t *testing.T) {
+	t.Parallel()
+
+	publishers := map[string]func(Topic){
+		"Publish":         func(topic Topic) { topic.Publish(nil) },
+		"PublishReliable": func(topic Topic) { topic.PublishReliable(nil) },
+	}
+
+	for name, publish := range publishers {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			topic := NewTopic(WithLockFreeHistory(2))
+
+			require.Panics(t, func() { publish(topic) })
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				topic.Subscribe()
+				topic.Publish("a")
+			}()
+			select {
+			case <-done:
+			case <-time.After(hangTimeout):
+				require.FailNow(t, "topic is still locked after the recovered panic")
+			}
+		})
+	}
+}
