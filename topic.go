@@ -138,20 +138,31 @@ func sendWithTimeout(ch chan any, m any) bool {
 	}
 }
 
-// publishWithSendFunc publishes messages using the provided send function.
-// Observer callbacks are never invoked while the topic lock is held, so an
-// observer may safely subscribe or unsubscribe from inside a callback.
-func (t *pubsubTopic) publishWithSendFunc(msg []any, send sendFunc) (int, int) {
+// notifyPublish tells the observer about each message. It must be called
+// without the topic lock held so an observer may safely subscribe or
+// unsubscribe from inside a callback.
+func (t *pubsubTopic) notifyPublish(msg []any) {
 	for _, m := range msg {
 		t.observer.OnPublish(t.name, m)
 	}
+}
 
-	t.mu.RLock()
-	name := t.name
+// notifyDrops tells the observer about each dropped message, without the topic
+// lock held.
+func (t *pubsubTopic) notifyDrops(drops []any) {
+	for _, m := range drops {
+		t.observer.OnDrop(t.name, m)
+	}
+}
+
+// deliver sends every message to every subscription using send and returns the
+// number of successful deliveries and the messages that could not be delivered
+// (one entry per failed delivery).
+func deliver(subs []chan any, msg []any, send sendFunc) (int, []any) {
 	successCount := 0
 	var drops []any
 	for _, m := range msg {
-		for _, ch := range t.subscriptions {
+		for _, ch := range subs {
 			if send(ch, m) {
 				successCount++
 			} else {
@@ -159,26 +170,33 @@ func (t *pubsubTopic) publishWithSendFunc(msg []any, send sendFunc) (int, int) {
 			}
 		}
 	}
-	t.mu.RUnlock()
-
-	for _, m := range drops {
-		t.observer.OnDrop(name, m)
-	}
-	return successCount, len(drops)
+	return successCount, drops
 }
 
 // Publish publishes a message to the topic.
 // Uses a non-blocking send to prevent deadlocks if a subscriber is not reading.
 func (t *pubsubTopic) Publish(msg ...any) PublishResult {
-	deliveries, drops := t.publishWithSendFunc(msg, sendNonBlocking)
-	return PublishResult{Deliveries: deliveries, Drops: drops}
+	t.notifyPublish(msg)
+
+	t.mu.RLock()
+	deliveries, drops := deliver(t.subscriptions, msg, sendNonBlocking)
+	t.mu.RUnlock()
+
+	t.notifyDrops(drops)
+	return PublishResult{Deliveries: deliveries, Drops: len(drops)}
 }
 
 // PublishReliable publishes a message to the topic using blocking sends with timeout.
 // This ensures messages are delivered even to unbuffered channels, but may block briefly.
 // Returns the number of subscribers that successfully received the message.
 func (t *pubsubTopic) PublishReliable(msg ...any) int {
-	deliveries, _ := t.publishWithSendFunc(msg, sendWithTimeout)
+	t.notifyPublish(msg)
+
+	t.mu.RLock()
+	deliveries, drops := deliver(t.subscriptions, msg, sendWithTimeout)
+	t.mu.RUnlock()
+
+	t.notifyDrops(drops)
 	return deliveries
 }
 
