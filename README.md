@@ -74,7 +74,7 @@ topic := pubsub.NewTopic()
 topicWithHistory := pubsub.NewTopic(pubsub.WithHistory(10))
 
 // Create a topic with lock-free history for high performance
-topicLockFree := pubsub.NewTopic(pubsub.WithLockFreeHistoryOpt(100))
+topicLockFree := pubsub.NewTopic(pubsub.WithLockFreeHistory(100))
 
 // Subscribe to the topic
 ch := topic.Subscribe()
