@@ -188,23 +188,16 @@ func (t *pubsubTopic) PublishReliable(msg ...any) int {
 //
 // The channel will have a buffer of `size` messages.
 func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
-	return t.subscribeWithBuffer(size)
+	return t.subscribe(size, nil)
 }
 
-// subscribeWithBuffer returns a channel that will receive messages published to the topic.
-// The channel has a buffer of the specified size to prevent blocking on message delivery.
-// This is an internal method used by Subscribe and SubscribeWithBuffer.
-func (t *pubsubTopic) subscribeWithBuffer(size int) chan any {
-	return t.subscribeWithHistory(size, nil)
-}
-
-// subscribeWithHistory creates a subscription channel, pre-fills it with the
+// subscribe creates a subscription channel, pre-fills it with the
 // provided history messages, and then registers it. The channel is not visible to
 // publishers until it is registered, so replayed messages always precede live ones.
 // The history slice is a snapshot taken by the caller before registration; a message
 // published after that snapshot but before registration is neither replayed nor
 // delivered live (see the history entries in docs/TECH-DEBT.md).
-func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
+func (t *pubsubTopic) subscribe(size int, history []any) chan any {
 	sub := newSubscription(size)
 	for _, m := range history {
 		select {
@@ -231,13 +224,13 @@ func (t *pubsubTopic) SubscribeFunc(f func(msg any)) <-chan any {
 // Subscribe returns a channel that will receive messages published to the topic.
 // Uses a small buffer to prevent message loss with non-blocking sends.
 func (t *pubsubTopic) Subscribe() <-chan any {
-	return t.subscribeWithBuffer(defaultSubscriberBuffer)
+	return t.subscribe(defaultSubscriberBuffer, nil)
 }
 
 // SubscribeUnbuffered returns an unbuffered channel that will receive messages.
 // Should be used with PublishReliable for guaranteed message delivery.
 func (t *pubsubTopic) SubscribeUnbuffered() <-chan any {
-	return t.subscribeWithBuffer(0)
+	return t.subscribe(0, nil)
 }
 
 // Unsubscribe removes a channel from the list of subscribers and closes the channel.

@@ -135,18 +135,18 @@ func (t *topicWithHistory) PublishReliable(msg ...any) int {
 // The channel buffer is sized to history capacity plus a small burst allowance
 // so that history replay and concurrent live messages do not block each other.
 func (t *topicWithHistory) Subscribe() <-chan any {
-	return t.subscribeWithBuffer(t.history.Cap() * historyBurstFactor)
+	return t.subscribe(t.history.Cap() * historyBurstFactor)
 }
 
 // SubscribeWithBuffer returns a channel with a custom buffer size.
 func (t *topicWithHistory) SubscribeWithBuffer(size int) <-chan any {
-	return t.subscribeWithBuffer(size)
+	return t.subscribe(size)
 }
 
-// subscribeWithBuffer creates a subscription pre-filled with a snapshot of the history.
+// subscribe creates a subscription pre-filled with a snapshot of the history.
 // The snapshot is taken here, before the subscription is registered with the topic.
-func (t *topicWithHistory) subscribeWithBuffer(size int) chan any {
-	return t.topic.subscribeWithHistory(size, t.history.GetAll())
+func (t *topicWithHistory) subscribe(size int) chan any {
+	return t.topic.subscribe(size, t.history.GetAll())
 }
 
 // SubscribeFunc subscribes and calls the function for each message.
@@ -156,7 +156,7 @@ func (t *topicWithHistory) SubscribeFunc(f func(msg any)) <-chan any {
 
 // SubscribeUnbuffered returns an unbuffered channel.
 func (t *topicWithHistory) SubscribeUnbuffered() <-chan any {
-	return t.subscribeWithBuffer(0)
+	return t.subscribe(0)
 }
 
 // Unsubscribe removes a subscription.
