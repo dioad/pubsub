@@ -13,7 +13,7 @@
 | Phase | Skill | Status | Artifact | Date |
 |---|---|---|---|---|
 | 1 | working-with-legacy-code | done | TESTING.md + TECH-DEBT.md | 2026-12-18 |
-| 2 | refactoring-patterns | done | TECH-DEBT.md | 2026-12-18 |
+| 2 | refactoring-patterns | awaiting-evidence: two behavior commits also contain structural extractions (see Key Decisions); user to choose split or accept | TECH-DEBT.md | 2026-12-18 |
 | 3 | clean-code | pending | TECH-DEBT.md | |
 | 4 | software-design-philosophy | pending | TECH-DEBT.md | |
 | 5 | clean-architecture | deferred: small library; revisit if boundaries become a bottleneck | ARCHITECTURE.md | 2026-12-18 |
@@ -32,11 +32,14 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 1 | Two mutants accepted as unobservable: 100ms vs 101ms `PublishReliable` timeout, and `break` vs `continue` in `Unsubscribe` | No test can distinguish them |
 | 2026-12-18 | 2 | Scope: topic family only (`topic.go`, `history.go`, `subscription.go`); smells needing `pubsub.go` deferred | Phase 1 gate: `pubsub.go` is not in the Safety Net Map |
 | 2026-12-18 | 2 | User asked for both P1 ledger items to be fixed, each as its own behavior commit with the pinning test updated in the same commit | Structure and behavior never share a commit; pinned tests are replaced, not deleted, when the behavior they pinned is fixed |
+| 2026-12-18 | 2 | Phase 2 ran from the Brief, without loading the `refactoring-patterns` skill, and scope was chosen without a confirmation question | Process gaps against Operating Rules 4-6; recorded here so they are not lost |
+| 2026-12-18 | 2 | `b31f358` (observer fix) also extracted `removeAndClose` and `closeSubscriptions`, and `cd8195c` (PublishReliable fix) also split `publishWithSendFunc` into `deliver`/`notifyPublish`/`notifyDrops` | Violates "structure and behavior never share a commit"; pending the user's choice: split the unpushed commits, or accept and keep this entry |
 | 2026-12-18 | 2 | `Publish` keeps the topic read lock; only `PublishReliable` uses a snapshot plus per-subscription lock | Per-subscription locking on the hot path cost 15-33% in benchmarks; the split restored the previous numbers |
 
 ## Next Actions
-- [ ] Phase 3 (clean-code) on the topic family when the user is ready
+- [ ] Phase 2 exit: user decides whether to split `b31f358` and `cd8195c` into structure-only and behavior-only commits (rewrites unpushed local history) or accept the exception
+- [ ] Phase 3 (clean-code) on the topic family after Phase 2 is closed
 - [ ] Characterization backlog: `pubsub.go`, `internal/topicstore`, `filter.go`, `otelpubsub` (see TESTING.md)
-- [ ] Ledger P1: committed `go.mod`/`go.sum` cannot build tests from a clean checkout (owner's uncommitted change fixes it)
+- [ ] Ledger P1: `go.mod`/`go.sum` build only through the parent `go.work`; needs `go mod tidy` (owner's files, not touched)
 - [ ] Ledger P2: history replay atomicity and recording order; two flaky tests
-- [ ] Release note for the two behavior fixes: observer callbacks now run outside the topic lock; `PublishReliable` no longer blocks `Subscribe`/`Unsubscribe`
+- [ ] Release note for the two behavior fixes: observer callbacks now run outside the topic lock, so `OnSubscribe` fires after the subscription is registered (a concurrent publish can reach the subscriber first) and `OnUnsubscribe` fires after its channel is closed; observers may now re-enter the topic; `PublishReliable` no longer blocks `Subscribe`/`Unsubscribe` and a subscription unsubscribed mid-publish counts as a drop. Check `otelpubsub` if it tracks active subscriptions from these callbacks
