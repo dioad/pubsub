@@ -246,24 +246,33 @@ func (t *pubsubTopic) Unsubscribe(ch <-chan any) {
 // whether ch was subscribed. The channel is closed after the topic lock is
 // released so that waiting for in-flight senders never blocks the topic.
 func (t *pubsubTopic) removeAndClose(ch <-chan any) bool {
-	t.mu.Lock()
-	var removed *subscription
-	for i, sub := range t.subscriptions {
-		if ch == sub.ch {
-			removed = sub
-			remaining := make([]*subscription, 0, len(t.subscriptions)-1)
-			remaining = append(remaining, t.subscriptions[:i]...)
-			t.subscriptions = append(remaining, t.subscriptions[i+1:]...)
-			break
-		}
-	}
-	t.mu.Unlock()
-
+	removed := t.removeSubscription(ch)
 	if removed == nil {
 		return false
 	}
 	removed.close()
 	return true
+}
+
+// removeSubscription unregisters the subscription whose channel is ch and
+// returns it, or returns nil if ch is not subscribed.
+func (t *pubsubTopic) removeSubscription(ch <-chan any) *subscription {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	i := slices.IndexFunc(t.subscriptions, func(sub *subscription) bool { return sub.ch == ch })
+	if i < 0 {
+		return nil
+	}
+	removed := t.subscriptions[i]
+	t.subscriptions = withoutIndex(t.subscriptions, i)
+	return removed
+}
+
+// withoutIndex returns a copy of subs without subs[i]. It never modifies subs,
+// which publishers may still be iterating without the topic lock.
+func withoutIndex(subs []*subscription, i int) []*subscription {
+	return slices.Concat(subs[:i], subs[i+1:])
 }
 
 // Shutdown closes all subscriptions with context for timeout support.
