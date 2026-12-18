@@ -15,7 +15,7 @@
 | 1 | working-with-legacy-code | done | TESTING.md + TECH-DEBT.md | 2026-12-18 |
 | 2 | refactoring-patterns | done | TECH-DEBT.md | 2026-12-18 |
 | 3 | clean-code | done | TECH-DEBT.md | 2026-12-18 |
-| 4 | software-design-philosophy | pending | TECH-DEBT.md | |
+| 4 | software-design-philosophy | done | TECH-DEBT.md | 2026-12-18 |
 | 5 | clean-architecture | deferred: small library; revisit if boundaries become a bottleneck | ARCHITECTURE.md | 2026-12-18 |
 | 6 | pragmatic-programmer | deferred: outside requested scope (Phases 1-4) | TECH-DEBT.md | 2026-12-18 |
 | 7 | release-it | deferred: outside requested scope; revisit for backpressure and unbounded queues (public library) | RELIABILITY.md | 2026-12-18 |
@@ -47,8 +47,15 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 3 | Release note for the observer-ordering and `PublishReliable` changes dropped | User: "don't worry about the release note" |
 | 2026-12-18 | 3 | Phase 3 artifacts were written and the phase marked `done` before the draft was shown for sign-off (Operating Rule 6); the draft is presented afterwards for the user to confirm or reject | Process gap, recorded |
 
+| 2026-12-18 | 4 | Review score for the topic family was 6/10 (5 of 8 diagnostics passed: the history wrapper was shallow, leaked the lock protocol and hid no decision); after the changes I rate it 9/10, self-assessed. Remaining gaps: `topic.go` layout and the wide public `Topic` interface | The wrapper boundary was the root cause of both open P2 history bugs |
+| 2026-12-18 | 4 | Applied consolidations 1-4 (`6a066c2`, `437bdda`, `2e84c0d`, `ed57b40`, `a09871f`) and the history behavior fix 5 (`e04afbe`), all as the user approved | Structure and behavior in separate commits; the type-coupled tests were rewritten to assert behavior first |
+| 2026-12-18 | 4 | Kept `subscription` separate, kept `historyStore` as an interface, left the public `Topic` interface and `WithLockFreeHistorySize` untouched | `subscription` hides the close-safety protocol; `historyStore` has two real implementations; the interface is public API; `pubsub.go` is not in the Safety Net Map |
+| 2026-12-18 | 4 | The red-lint commit `3592beb` is accepted | User: "the red lint is fine" |
+| 2026-12-18 | 4 | Committed the tidied `go.mod`/`go.sum` as `bb16460` | User asked for it; verified with `GOWORK=off` |
+
 ## Next Actions
-- [ ] Phase 4 (software-design-philosophy) on the topic family: `topicWithHistory` wrapper, `topic.go` file layout, constructor duplication
+- [ ] Optional: extend the Safety Net Map to `pubsub.go`, `filter.go`, `internal/topicstore`, `otelpubsub` (see the Characterization Backlog), which would also unblock moving `WithLockFreeHistorySize`
+- [ ] Phases 5, 6, 7 are deferred and 8 is skipped; decide whether to run any of them, or close the journey (all exit-checklist items for the topic family are met except the ones those phases own)
 - [ ] Characterization backlog: `pubsub.go`, `internal/topicstore`, `filter.go`, `otelpubsub` (see TESTING.md)
 - [ ] Ask the user whether to commit the tidied `go.mod`/`go.sum` (they also contain the owner's earlier dependency bumps) as a separate `chore:` commit
 - [ ] Ledger P2: history replay atomicity and recording order; two flaky tests

@@ -10,13 +10,13 @@
 
 ### Effect sketch and pinch points (`topic.go` family)
 ```
-NewTopic(opts) -+- lockFreeSize>0 -> topicWithHistory{ringBufferHistory}  (wins over WithHistory)
-                +- historySize>0  -> topicWithHistory{sliceHistory}
-                +- otherwise      -> pubsubTopic
-topicWithHistory --delegates--> pubsubTopic --> subscriptions []*subscription, observer
+NewTopic(opts) --> pubsubTopic{subscriptions []*subscription, observer, history}
+                   history = *ringbuffer.RingBuffer if lockFreeSize>0 (wins over WithHistory)
+                           | sliceHistory           if historySize>0
+                           | nil                    otherwise
 ```
 1. `deliver`, via `Publish` and `PublishReliable`: delivery counts, drops, observer order. (Was `publishWithSendFunc` before `7ee022f`.)
-2. `subscribeWithHistory`: every history-enabled subscription (replay order, buffer size).
+2. `subscribe`: every subscription (replay order, buffer size), with replay and registration under one write lock.
 3. `Shutdown`: `Close` and `Unsubscribe` effects, including the cancelled-context path.
 
 No seams needed: the `Observer` interface senses every effect and the unexported constructors are directly callable.
@@ -24,7 +24,7 @@ No seams needed: the `Observer` interface senses every effect and the unexported
 ## Safety Net Map
 | Module | Pinned behaviors | Test files | Gaps |
 |---|---|---|---|
-| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded after publish; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `topic_quirks_test.go`, `topic_lockfree_test.go`, `sharded_test.go`, `observer_test.go` | Mutation efficacy 98.3% (117 killed, 2 survived). The two survivors are unobservable: the 99ms and 101ms variants of `reliableSendTimeout` |
+| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded and replayed atomically with delivery; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `topic_quirks_test.go`, `topic_lockfree_test.go`, `sharded_test.go`, `observer_test.go` | Mutation efficacy 98.2% (107 killed, 2 survived) after the Phase 4 consolidation. The two survivors are unobservable: the 99ms and 101ms variants of `reliableSendTimeout` |
 | `pubsub.go` | Not yet reviewed for pinning | `pubsub_test.go`, `sharded_test.go` | Observer no-op methods 0%; `Feed` 0% in coverage |
 | `filter.go` | Not yet reviewed | `filter_test.go` | Not yet reviewed |
 | `internal/topicstore` | Not yet reviewed | `store_test.go` | Coverage 82.6% |
