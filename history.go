@@ -32,7 +32,7 @@ func newSliceHistory(size int) *sliceHistory {
 	}
 }
 
-// Push adds messages to the history.
+// Push adds a message to the history, evicting the oldest one when the history is full.
 func (h *sliceHistory) Push(msg any) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

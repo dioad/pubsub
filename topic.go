@@ -23,13 +23,13 @@ func subscribeWithFunc(subscribeFn func() <-chan any, f func(msg any)) <-chan an
 // It provides methods to publish messages, subscribe to messages,
 // and unsubscribe from the topic. Messages can be of any type.
 //
-// There are several implementations of the Topic interface:
-//   - Basic Topic (NewTopic): A simple topic with no history.
-//   - Topic with History (newTopicWithHistory): Maintains a history of messages
-//     using a mutex-protected slice. Good for most use cases where history is needed.
-//   - Topic with Lock-Free History (newTopicWithLockFreeHistory): Maintains history
-//     using a lock-free ring buffer. Recommended for high-concurrency environments
-//     to minimize contention on the publish path.
+// NewTopic returns one of three variants, chosen by the options it is given:
+//   - No history option: A simple topic with no history.
+//   - WithHistory: Maintains a history of messages using a mutex-protected slice.
+//     Good for most use cases where history is needed.
+//   - WithLockFreeHistory: Maintains history using a lock-free ring buffer.
+//     Recommended for high-concurrency environments to minimize contention on the
+//     publish path. If both history options are given, this one wins.
 //
 // Basic usage:
 //
@@ -64,10 +64,15 @@ type Topic interface {
 	// SubscribeFunc subscribes to the topic and calls the provided function for each message.
 	// Returns the subscription channel that can be used to unsubscribe later.
 	// If the topic has history enabled, the function will be called for historical messages.
+	//
+	// The function runs on a goroutine that exits when the subscription channel is
+	// closed, so unsubscribe or close the topic to release it. The library does not
+	// recover from panics: a panic in f crashes the process.
 	SubscribeFunc(f func(msg any)) <-chan any
 
 	// SubscribeWithBuffer returns a channel with a custom buffer size that will receive messages.
 	// Larger buffer sizes can help prevent message loss when subscribers can't keep up.
+	// A negative size panics.
 	SubscribeWithBuffer(size int) <-chan any
 
 	// Unsubscribe removes a channel from the list of subscribers and closes the channel.
@@ -332,6 +337,11 @@ type topicConfig struct {
 }
 
 // WithTopicObserver sets the observer for the Topic instance.
+//
+// Callbacks run on the goroutine that called Publish, Subscribe, Unsubscribe or
+// Shutdown, after the topic lock is released, so an observer may call back into
+// the topic. The library does not recover from panics: a panic in a callback
+// propagates to that caller.
 func WithTopicObserver(o Observer) TopicOpt {
 	return func(cfg *topicConfig) {
 		cfg.observer = o
