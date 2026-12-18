@@ -190,14 +190,7 @@ func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
 // The channel has a buffer of the specified size to prevent blocking on message delivery.
 // This is an internal method used by Subscribe and SubscribeWithBuffer.
 func (t *pubsubTopic) subscribeWithBuffer(size int) chan any {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	t.observer.OnSubscribe(t.name)
-
-	ch := make(chan any, size)
-	t.subscriptions = append(t.subscriptions, ch)
-	return ch
+	return t.subscribeWithHistory(size, nil)
 }
 
 // subscribeWithHistory atomically creates a subscription channel, pre-fills it with
