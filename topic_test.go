@@ -489,47 +489,57 @@ func TestTopic_History_ConcurrentSubscribersSeeEveryMessageExactlyOnce(t *testin
 		"lock-free history/PublishReliable": {WithLockFreeHistory(messages), func(topic Topic, msg any) { topic.PublishReliable(msg) }},
 	}
 
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			topic := NewTopic(tc.opt)
+	// Zero attempts forces the fallback that replays under the write lock; the
+	// default tries the lock-free snapshot first. Both must keep the guarantee.
+	for _, mode := range []struct {
+		name     string
+		attempts int
+	}{{"snapshot first", optimisticReplayAttempts}, {"under lock", 0}} {
+		for name, tc := range tests {
+			t.Run(mode.name+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				topic, ok := NewTopic(tc.opt).(*pubsubTopic)
+				require.True(t, ok)
+				topic.replayAttempts = mode.attempts
 
-			subscribers := make(chan (<-chan any), 64)
-			var wg sync.WaitGroup
-			wg.Add(2)
-			go func() {
-				defer wg.Done()
-				for i := range messages {
-					tc.publish(topic, i)
-				}
-			}()
-			go func() {
-				defer wg.Done()
-				for range 50 {
-					subscribers <- topic.Subscribe()
-					runtime.Gosched()
-				}
-			}()
-			wg.Wait()
-			close(subscribers)
+				subscribers := make(chan (<-chan any), 64)
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					for i := range messages {
+						tc.publish(topic, i)
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					for range 50 {
+						subscribers <- topic.Subscribe()
+						runtime.Gosched()
+					}
+				}()
+				wg.Wait()
+				close(subscribers)
 
-			for ch := range subscribers {
-				got := make([]any, 0, messages)
-				for len(ch) > 0 {
-					got = append(got, <-ch)
+				for ch := range subscribers {
+					got := make([]any, 0, messages)
+					for len(ch) > 0 {
+						got = append(got, <-ch)
+					}
+					assert.Equal(t, want, got)
 				}
-				assert.Equal(t, want, got)
-			}
-		})
+			})
+		}
 	}
 }
 
 // panickingHistory is a history store whose Push always panics.
 type panickingHistory struct{}
 
-func (panickingHistory) Push(any)      { panic("history store failure") }
-func (panickingHistory) GetAll() []any { return nil }
-func (panickingHistory) Cap() int      { return 1 }
+func (panickingHistory) Push(any)                         { panic("history store failure") }
+func (panickingHistory) Version() uint64                  { return 0 }
+func (panickingHistory) Latest(int) ([]any, uint64, bool) { return nil, 0, true }
+func (panickingHistory) Cap() int                         { return 1 }
 
 // A panic while recording history must not leave the topic locked: the caller
 // may recover, and the topic must stay usable.
@@ -632,4 +642,153 @@ func TestTopic_SubscribeWithBuffer_TruncatedReplayIsFollowedByLiveMessages(t *te
 	topic.Publish("f")
 
 	assert.Equal(t, []any{"d", "e", "f"}, receiveN(t, ch, 3))
+}
+
+// scriptedHistory is a slice history that misbehaves on demand, to drive each
+// path through subscribe without relying on timing.
+type scriptedHistory struct {
+	*sliceHistory
+
+	unreadable   int // Latest reports ok=false this many times before behaving
+	drift        int // Version reports one more than the real value this many times
+	latestCalled int
+}
+
+func (h *scriptedHistory) Latest(limit int) ([]any, uint64, bool) {
+	h.latestCalled++
+	if h.unreadable > 0 {
+		h.unreadable--
+		return nil, 0, false
+	}
+	return h.sliceHistory.Latest(limit)
+}
+
+func (h *scriptedHistory) Version() uint64 {
+	version := h.sliceHistory.Version()
+	if h.drift > 0 {
+		h.drift--
+		version++ // as if a publish slipped in after the snapshot
+	}
+	return version
+}
+
+func topicWithScriptedHistory(attempts int, history *scriptedHistory) *pubsubTopic {
+	topic := newTopic(NoopObserver{}, "t")
+	topic.history = history
+	topic.replayAttempts = attempts
+	return topic
+}
+
+func newScriptedHistory(msgs ...any) *scriptedHistory {
+	h := &scriptedHistory{sliceHistory: newSliceHistory(5)}
+	for _, m := range msgs {
+		h.Push(m)
+	}
+	return h
+}
+
+func TestTopic_Subscribe_SnapshotsWithoutTheLockWhenNothingIsPublishedMeanwhile(t *testing.T) {
+	t.Parallel()
+	history := newScriptedHistory("a", "b", "c")
+	topic := topicWithScriptedHistory(2, history)
+
+	ch := topic.SubscribeWithBuffer(5)
+
+	assert.Equal(t, 1, history.latestCalled, "one lock-free snapshot is enough")
+	assert.Equal(t, []any{"a", "b", "c"}, readAllFromChannel(ch, settleTime))
+}
+
+// A snapshot that is unreadable, or goes stale because a publish slipped in,
+// is retried; the retry must not leave the earlier replay in the buffer.
+func TestTopic_Subscribe_RetriesAnUnreadableOrStaleSnapshotWithoutDuplicatingTheReplay(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]*scriptedHistory{
+		"unreadable": {unreadable: 1},
+		"stale":      {drift: 1},
+	}
+
+	for name, script := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			history := newScriptedHistory("a", "b", "c")
+			history.unreadable, history.drift = script.unreadable, script.drift
+			topic := topicWithScriptedHistory(2, history)
+
+			ch := topic.SubscribeWithBuffer(5)
+
+			assert.Equal(t, 2, history.latestCalled)
+			assert.Equal(t, []any{"a", "b", "c"}, readAllFromChannel(ch, settleTime))
+		})
+	}
+}
+
+// When every attempt is interrupted, subscribe replays under the write lock,
+// which always succeeds.
+func TestTopic_Subscribe_FallsBackToReplayingUnderTheLockAfterTheAttemptsRunOut(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]*scriptedHistory{
+		"unreadable every time": {unreadable: 2},
+		"stale every time":      {drift: 2},
+	}
+
+	for name, script := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			history := newScriptedHistory("a", "b", "c")
+			history.unreadable, history.drift = script.unreadable, script.drift
+			topic := topicWithScriptedHistory(2, history)
+
+			ch := topic.SubscribeWithBuffer(5)
+
+			assert.Equal(t, 3, history.latestCalled, "two attempts, then the locked replay")
+			assert.Equal(t, []any{"a", "b", "c"}, readAllFromChannel(ch, settleTime))
+		})
+	}
+}
+
+func TestTopic_Subscribe_WithNoAttemptsReplaysUnderTheLock(t *testing.T) {
+	t.Parallel()
+	history := newScriptedHistory("a", "b", "c")
+	topic := topicWithScriptedHistory(0, history)
+
+	ch := topic.SubscribeWithBuffer(2)
+
+	assert.Equal(t, 1, history.latestCalled)
+	assert.Equal(t, []any{"b", "c"}, readAllFromChannel(ch, settleTime))
+}
+
+// A history store that cannot be read while the topic is locked has broken its
+// contract, since no Push can be running; subscribe fails fast and releases the lock.
+func TestTopic_Subscribe_PanicsWhenTheStoreIsUnreadableUnderTheLock(t *testing.T) {
+	t.Parallel()
+	history := newScriptedHistory("a")
+	history.unreadable = 1
+	topic := topicWithScriptedHistory(0, history)
+
+	assert.PanicsWithValue(t, "pubsub: history store unreadable while the topic is locked", func() { topic.Subscribe() })
+
+	done := make(chan struct{})
+	go func() { topic.Publish("b"); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(hangTimeout):
+		require.FailNow(t, "the topic was left locked")
+	}
+}
+
+// A topic built the normal way tries the lock-free snapshot twice before it
+// replays under the lock.
+func TestTopic_Subscribe_DefaultsToTwoSnapshotAttemptsBeforeLocking(t *testing.T) {
+	t.Parallel()
+	history := newScriptedHistory("a", "b")
+	history.drift = 10 // every check finds a publish slipped in
+	topic := newTopic(NoopObserver{}, "t")
+	topic.history = history
+
+	ch := topic.SubscribeWithBuffer(5)
+
+	assert.Equal(t, 3, history.latestCalled, "two attempts, then the locked replay")
+	assert.Equal(t, []any{"a", "b"}, readAllFromChannel(ch, settleTime))
 }

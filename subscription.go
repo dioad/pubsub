@@ -98,3 +98,15 @@ func deliver(subs []*subscription, msg []any, send sendFunc) (int, []any) {
 	}
 	return successCount, drops
 }
+
+// refill replaces the contents of sub's buffer with msgs, which must fit in it.
+// It is only for a subscription that is not yet registered with a topic, so no
+// publisher or receiver can see the channel while it changes.
+func (s *subscription) refill(msgs []any) {
+	for len(s.ch) > 0 {
+		<-s.ch
+	}
+	for _, m := range msgs {
+		s.ch <- m // never blocks: the buffer is empty and msgs fit in it
+	}
+}

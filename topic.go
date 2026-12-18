@@ -111,15 +111,19 @@ type PublishResult struct {
 //   - Observer callbacks never run with mu held, so an observer may call back into
 //     the topic.
 //   - history is recorded while mu is held for reading, in the same step that
-//     delivers (Publish) or chooses the recipients (PublishReliable), and is
-//     replayed while mu is held for writing. A subscriber therefore joins either
-//     before a message, and receives it live, or after it, and finds it in the
-//     replay: never both and never neither. A buffer too small for the history
-//     receives the most recent messages that fit; see subscribe.
-//   - The cost of that guarantee is that every Subscribe on a topic with history
-//     holds mu for writing while the history is copied, so publishers wait for a
-//     time proportional to the history size. Pushing to the lock-free store keeps
-//     recording cheap, but it does not shorten that wait.
+//     delivers (Publish) or chooses the recipients (PublishReliable). A
+//     subscriber therefore joins either before a message, and receives it live,
+//     or after it, and finds it in the replay: never both and never neither. A
+//     buffer too small for the history receives the most recent messages that
+//     fit; see subscribe.
+//   - subscribe gets that guarantee without making publishers wait for the copy:
+//     it snapshots the history and fills its private channel with no lock held,
+//     then takes mu for writing only to check that the history's version has not
+//     moved and to register, which is constant time. If a publish slipped in, it
+//     tries again, and after optimisticReplayAttempts failures it does the whole
+//     replay under mu for writing, so under a constant stream of publishes
+//     Subscribe still completes, at a cost to publishers proportional to the
+//     history size.
 type pubsubTopic struct {
 	mu            sync.RWMutex
 	subscriptions []*subscription
@@ -129,10 +133,19 @@ type pubsubTopic struct {
 	// history records published messages for replay to new subscribers.
 	// It is nil when the topic has no history.
 	history historyStore
+
+	// replayAttempts is how many lock-free snapshots subscribe tries before
+	// falling back to replaying under the write lock. Tests set it to zero to
+	// exercise the fallback.
+	replayAttempts int
 }
 
 // defaultSubscriberBuffer is the buffer size used by Subscribe on a topic without history.
 const defaultSubscriberBuffer = 1
+
+// optimisticReplayAttempts is how many times subscribe tries to snapshot the
+// history without the topic lock before it takes the lock for the whole replay.
+const optimisticReplayAttempts = 2
 
 // notifyPublish tells the observer about each message. It must be called
 // without the topic lock held so an observer may safely subscribe or
@@ -224,38 +237,70 @@ func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
 }
 
 // subscribe creates a subscription channel with the given buffer size,
-// pre-fills it with the history, and registers it. Replay and registration
-// happen under one write lock, so no message can be published in between:
-// replayed messages always precede live ones, and no message is both replayed
-// and delivered live or neither. A buffer too small for the whole history
-// receives the most recent messages that fit, oldest first; an unbuffered
-// subscription receives no replay because nothing can be delivered without a
-// receiver.
+// pre-fills it with the history, and registers it, so that no message can be
+// published in between: replayed messages always precede live ones, and no
+// message is both replayed and delivered live or neither. A buffer too small for
+// the whole history receives the most recent messages that fit, oldest first; an
+// unbuffered subscription receives no replay because nothing can be delivered
+// without a receiver.
 func (t *pubsubTopic) subscribe(size int) chan any {
 	sub := newSubscription(size)
-
-	t.mu.Lock()
-	t.replayInto(sub)
-	t.subscriptions = append(slices.Clip(t.subscriptions), sub)
-	t.mu.Unlock()
-
+	if t.history != nil {
+		for range t.replayAttempts {
+			if t.joinAfterSnapshot(sub) {
+				t.observer.OnSubscribe(t.name)
+				return sub.ch
+			}
+		}
+	}
+	t.joinUnderLock(sub)
 	t.observer.OnSubscribe(t.name)
 	return sub.ch
 }
 
-// replayInto fills sub's empty buffer with the most recent history messages
-// that fit, oldest first. The caller must hold t.mu for writing.
-func (t *pubsubTopic) replayInto(sub *subscription) {
-	if t.history == nil {
-		return
+// joinAfterSnapshot copies the history and fills sub's private buffer without
+// holding the topic lock, then takes the write lock only to check that nothing
+// was published in the meantime and to register sub. It reports false, leaving
+// sub unregistered, if the snapshot was unreadable or a publish intervened.
+func (t *pubsubTopic) joinAfterSnapshot(sub *subscription) bool {
+	replay, version, ok := t.history.Latest(cap(sub.ch))
+	if !ok {
+		return false
 	}
-	replay := t.history.GetAll()
-	if room := cap(sub.ch); len(replay) > room {
-		replay = replay[len(replay)-room:]
+	sub.refill(replay)
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.history.Version() != version {
+		return false
 	}
-	for _, m := range replay {
-		sub.ch <- m // never blocks: the buffer is empty and replay fits in it
+	t.register(sub)
+	return true
+}
+
+// joinUnderLock does the snapshot and the registration under one write lock, so
+// no publish can intervene. It is the fallback when publishes keep interrupting
+// joinAfterSnapshot; every Publish waits for it, for a time proportional to the
+// replay size.
+func (t *pubsubTopic) joinUnderLock(sub *subscription) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.history != nil {
+		replay, _, ok := t.history.Latest(cap(sub.ch))
+		if !ok {
+			// No Push can be running while the write lock is held.
+			panic("pubsub: history store unreadable while the topic is locked")
+		}
+		sub.refill(replay)
 	}
+	t.register(sub)
+}
+
+// register adds sub to the subscriptions. The caller must hold t.mu for writing.
+func (t *pubsubTopic) register(sub *subscription) {
+	t.subscriptions = append(slices.Clip(t.subscriptions), sub)
 }
 
 // defaultBuffer is the buffer size used by Subscribe. With history it is sized to
@@ -379,8 +424,9 @@ func newTopic(o Observer, name string) *pubsubTopic {
 		o = NoopObserver{}
 	}
 	return &pubsubTopic{
-		observer: o,
-		name:     name,
+		observer:       o,
+		name:           name,
+		replayAttempts: optimisticReplayAttempts,
 	}
 }
 

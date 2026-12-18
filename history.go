@@ -10,8 +10,14 @@ import (
 type historyStore interface {
 	// Push adds a message to the history.
 	Push(msg any)
-	// GetAll returns all messages in the history.
-	GetAll() []any
+	// Version returns the number of messages ever pushed. It does not change
+	// while no Push is running.
+	Version() uint64
+	// Latest returns up to limit of the most recent messages, oldest first, with
+	// the Version they are consistent with. ok is false if a concurrent Push made
+	// the read inconsistent, in which case nothing is returned and the caller may
+	// retry. With no Push running it is always ok.
+	Latest(limit int) (msgs []any, version uint64, ok bool)
 	// Cap returns the capacity of the history store.
 	Cap() int
 }
