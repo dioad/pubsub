@@ -61,10 +61,11 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | Safety net | The ring buffer panics and the wildcard double publish were pinned and ledgered; the user then asked for both to be fixed | Found-bug rule; fixes are separate behavior commits |
 | 2026-12-18 | Safety net | Docs draft was shown and signed off before writing (Operating Rule 6 followed) | User: "write the docs commit" |
 | 2026-12-18 | Safety net | Fixed the ring buffer panics (`da4909f`) and the wildcard double publish (`04695a6`), each its own behavior commit with the pinned quirk tests replaced | User: "fix P1 and P2". The ring buffer fix costs about 13ns per lock-free publish; the alternative (no wrapper) cannot hold nil or mixed types in `atomic.Value` |
+| 2026-12-18 | Safety net | Fixed the replay truncation: replay now keeps the most recent messages that fit (`3931c3b`) | User: "fix the replay truncation quirk"; newest rather than oldest because a late joiner most needs the latest state |
+| 2026-12-18 | Safety net | Reduced the `Subscribe` write-lock cost by snapshotting the history and filling the private channel before locking, validated by a history version, with a locked fallback (`74f49bb`); ring buffer gained `Version` and `Latest` (public, additive, `f27ffcf`) | User: "try and reduce the cost"; keeps the atomic-join guarantee; costs about 3ns per publish with history and about 3ns per lock-free publish for the version and sequence stamp |
+| 2026-12-18 | Safety net | Corrected the README option name (`b48e435`) and removed the dead `sliceHistory.GetAll` (`a745efb`) | User request; dead code after the change |
 
 ## Next Actions
 | Action | Owner | Priority |
 |---|---|---|
 | Decide whether to run deferred phases 5 (clean-architecture), 6 (pragmatic-programmer) or 7 (release-it), or close the journey. Phase 7 can stay `deferred` but not `skipped` while real users exist | user | high |
-| Decide whether history replay should truncate oldest-first silently (pinned quirk) and whether to measure the subscribe write-lock cost | user | low |
-| Correct the README option name `WithLockFreeHistoryOpt` to `WithLockFreeHistory` | user to approve | low |
