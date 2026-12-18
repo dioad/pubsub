@@ -307,9 +307,13 @@ func (ps *pubSub) publishToTopic(topic string, msg ...any) PublishResult {
 }
 
 // Publish sends messages to a specific topic. All subscribers to the topic
-// and subscribers to the "*" topic will receive these messages.
+// and subscribers to the "*" topic will receive these messages. Publishing to
+// the "*" topic itself reaches its subscribers once.
 func (ps *pubSub) Publish(topic string, msg ...any) PublishResult {
 	res1 := ps.publishToTopic(topic, msg...)
+	if topic == WildcardTopic {
+		return res1
+	}
 	res2 := ps.publishToTopic(WildcardTopic, msg...)
 	return PublishResult{
 		Deliveries: res1.Deliveries + res2.Deliveries,
@@ -321,9 +325,13 @@ func (ps *pubSub) publishReliableToTopic(topic string, msg ...any) int {
 	return ps.Topic(topic).PublishReliable(msg...)
 }
 
-// PublishReliable publishes a message to a topic using reliable delivery.
+// PublishReliable publishes a message to a topic using reliable delivery, and
+// to the "*" topic as well unless that is the topic named.
 func (ps *pubSub) PublishReliable(topic string, msg ...any) int {
 	total := ps.publishReliableToTopic(topic, msg...)
+	if topic == WildcardTopic {
+		return total
+	}
 	total += ps.publishReliableToTopic(WildcardTopic, msg...)
 	return total
 }

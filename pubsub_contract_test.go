@@ -180,3 +180,52 @@ func TestRunFeedingLoop_NilFeedChannelEndsTheLoop(t *testing.T) {
 	require.Eventually(t, func() bool { return feedingLoops() == baseline }, hangTimeout, time.Millisecond,
 		"a nil feed channel would block forever, so the loop must exit instead")
 }
+
+// The wildcard topic is itself a topic: publishing to it reaches each
+// subscriber once, not once as the named topic and again as the wildcard.
+func TestPubSub_Publish_ToTheWildcardTopicDeliversOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, newPubSub := range map[string]func(...Opt) PubSub{"default": NewPubSub, "sharded": NewShardedPubSub} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ps := newPubSub()
+			ch := ps.SubscribeWithBuffer(WildcardTopic, 5)
+
+			res := ps.Publish(WildcardTopic, "m")
+
+			assert.Equal(t, PublishResult{Deliveries: 1, Drops: 0}, res)
+			assert.Equal(t, []any{"m"}, receiveN(t, ch, 1))
+			assert.Empty(t, ch, "no second copy was delivered")
+		})
+	}
+}
+
+func TestPubSub_PublishReliable_ToTheWildcardTopicDeliversOnce(t *testing.T) {
+	t.Parallel()
+
+	for name, newPubSub := range map[string]func(...Opt) PubSub{"default": NewPubSub, "sharded": NewShardedPubSub} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ps := newPubSub()
+			ch := ps.SubscribeWithBuffer(WildcardTopic, 5)
+
+			assert.Equal(t, 1, ps.PublishReliable(WildcardTopic, "m"))
+			assert.Equal(t, []any{"m"}, receiveN(t, ch, 1))
+			assert.Empty(t, ch, "no second copy was delivered")
+		})
+	}
+}
+
+// Publishing to a named topic still reaches the wildcard subscribers, once each.
+func TestPubSub_Publish_ToANamedTopicReachesWildcardSubscribersOnce(t *testing.T) {
+	t.Parallel()
+	ps := NewPubSub()
+	all := ps.SubscribeWithBuffer(WildcardTopic, 5)
+
+	ps.Publish("t", "m")
+	ps.PublishReliable("t", "n")
+
+	assert.Equal(t, []any{"m", "n"}, receiveN(t, all, 2))
+	assert.Empty(t, all)
+}
