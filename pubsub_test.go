@@ -292,3 +292,51 @@ func TestPubSub_AddFeedingFunc_Multiple(t *testing.T) {
 
 	assert.ElementsMatch(t, expected, received)
 }
+
+func TestPubSub_SubscribeFunc_NilFunctionPanicsAndLeavesPubSubUsable(t *testing.T) {
+	t.Parallel()
+
+	constructors := map[string]func(...Opt) PubSub{
+		"default": NewPubSub,
+		"sharded": NewShardedPubSub,
+	}
+	subscribe := map[string]func(ps PubSub){
+		"SubscribeFunc":    func(ps PubSub) { ps.SubscribeFunc("t", nil) },
+		"SubscribeAllFunc": func(ps PubSub) { ps.SubscribeAllFunc(nil) },
+	}
+
+	for ctorName, newPubSub := range constructors {
+		for callName, call := range subscribe {
+			t.Run(ctorName+"/"+callName, func(t *testing.T) {
+				t.Parallel()
+				ps := newPubSub()
+
+				assert.PanicsWithValue(t, "pubsub: SubscribeFunc called with a nil function", func() { call(ps) })
+
+				done := make(chan any, 1)
+				go func() {
+					ch := ps.Subscribe("t")
+					ps.Publish("t", "a")
+					done <- <-ch
+				}()
+				select {
+				case got := <-done:
+					assert.Equal(t, "a", got)
+				case <-time.After(hangTimeout):
+					t.Fatal("the PubSub is unusable after a recovered nil SubscribeFunc panic")
+				}
+			})
+		}
+	}
+}
+
+// The topic is created before the nil function is rejected, so it stays registered.
+func TestPubSub_SubscribeFunc_NilFunctionStillCreatesTopic(t *testing.T) {
+	t.Parallel()
+
+	ps := NewPubSub()
+
+	assert.Panics(t, func() { ps.SubscribeFunc("t", nil) })
+
+	assert.Equal(t, []string{"t"}, ps.Topics())
+}

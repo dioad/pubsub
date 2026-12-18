@@ -176,7 +176,7 @@ func TestNewTopic_VariantSelection(t *testing.T) {
 		assert.IsType(t, &sliceHistory{}, th.history)
 	})
 
-	// QUIRK: WithLockFreeHistory silently wins over WithHistory.
+	// Documented on Topic: if both history options are given, lock-free wins.
 	t.Run("lock-free history wins over history", func(t *testing.T) {
 		t.Parallel()
 		th, ok := NewTopic(WithHistory(2), WithLockFreeHistory(3)).(*topicWithHistory)

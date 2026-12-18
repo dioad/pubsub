@@ -6,6 +6,7 @@ package pubsub
 // behavior-change commit that updates the test and the ledger together.
 
 import (
+	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -56,4 +57,25 @@ func TestTopicWithHistory_Publish_QuirkRecordsAfterPublishing(t *testing.T) {
 
 	assert.Empty(t, historyDuringPublish)
 	assert.Equal(t, []any{"a"}, topic.history.GetAll())
+}
+
+// QUIRK: an already-cancelled context makes Shutdown a no-op; subscriptions
+// stay registered and open, and no OnUnsubscribe fires. A later Close works.
+func TestTopic_Shutdown_QuirkCancelledContextKeepsSubscriptions(t *testing.T) {
+	t.Parallel()
+	obs := &recordingObserver{}
+	topic := NewTopic(WithTopicObserver(obs))
+	ch := topic.SubscribeWithBuffer(1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	topic.Shutdown(ctx)
+
+	assert.False(t, isClosed(ch))
+	assert.Zero(t, obs.counts().Unsubscribes)
+	assert.Equal(t, 1, topic.Publish("still delivered").Deliveries)
+	assert.Equal(t, "still delivered", <-ch)
+
+	topic.Close()
+	assert.True(t, isClosed(ch))
 }
