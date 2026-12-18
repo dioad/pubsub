@@ -15,7 +15,7 @@ NewTopic(opts) -+- lockFreeSize>0 -> topicWithHistory{ringBufferHistory}  (wins 
                 +- otherwise      -> pubsubTopic
 topicWithHistory --delegates--> pubsubTopic --> subscriptions []*subscription, observer
 ```
-1. `deliver`, via `Publish` and `PublishReliable`: delivery counts, drops, observer order. (Was `publishWithSendFunc` before `cd8195c`.)
+1. `deliver`, via `Publish` and `PublishReliable`: delivery counts, drops, observer order. (Was `publishWithSendFunc` before `7ee022f`.)
 2. `subscribeWithHistory`: every history-enabled subscription (replay order, buffer size).
 3. `Shutdown`: `Close` and `Unsubscribe` effects, including the cancelled-context path.
 

@@ -3,8 +3,8 @@
 ## Debt Ledger
 | Item | Location | Type | Risk | Effort | Priority | Status |
 |---|---|---|---|---|---|---|
-| Observer re-entrancy deadlock: `OnPublish`, `OnSubscribe` and `OnUnsubscribe` ran under the topic lock, `OnDrop` after release. An observer that called back into the topic could deadlock | `topic.go` | bug | high | M | P1 | **fixed** in `b31f358`; covered by `TestObserverCallbacks_*` |
-| `PublishReliable` held the read lock for up to 100ms per subscriber per message, so `Subscribe`/`Unsubscribe` blocked meanwhile | `topic.go`, `subscription.go` | design | high | M | P1 | **fixed** in `cd8195c`; covered by `TestPublishReliable_*` and `TestPublish_ConcurrentWithUnsubscribeAndClose` |
+| Observer re-entrancy deadlock: `OnPublish`, `OnSubscribe` and `OnUnsubscribe` ran under the topic lock, `OnDrop` after release. An observer that called back into the topic could deadlock | `topic.go` | bug | high | M | P1 | **fixed** in `deaed9e`; covered by `TestObserverCallbacks_*` |
+| `PublishReliable` held the read lock for up to 100ms per subscriber per message, so `Subscribe`/`Unsubscribe` blocked meanwhile | `topic.go`, `subscription.go` | design | high | M | P1 | **fixed** in `cad0fa4`; covered by `TestPublishReliable_*` and `TestPublish_ConcurrentWithUnsubscribeAndClose` |
 | History is recorded after publish, not atomically with it; a subscriber joining between the two misses the message in both replay and live delivery | `history.go` `publishAndRecord` | bug (pinned) | medium | M | P2 | open, pinned by `TestCharacterize_HistoryRecordedAfterPublish` |
 | `Close` does not mark the topic closed; later `Subscribe` succeeds and its channel is never closed | `topic.go` `Shutdown` | bug (pinned) | medium | S | P2 | open, pinned by `TestCharacterize_TopicUsableAfterClose` |
 | `Shutdown` with an already-cancelled context is a no-op and fires no `OnUnsubscribe` | `topic.go` `Shutdown` | behavior (pinned) | low | S | P3 | open, pinned |
@@ -24,7 +24,9 @@ Pinned means a test asserts today's behavior, not that the behavior is correct. 
 | Anonymous send closures inline in `Publish`/`PublishReliable` | `topic.go` | Extract Function (`sendNonBlocking`, `sendWithTimeout`) | done, `c932090` |
 | Magic numbers: 100ms timeout, buffer 1, history factor 2 | `topic.go`, `history.go` | Replace Magic Number with Constant | done, `c932090` |
 | `subscribeWithBuffer` duplicated the body of `subscribeWithHistory` | `topic.go` | Remove Duplication (delegate) | done, `823b628` |
-| `publishWithSendFunc` shared by two paths with different locking needs | `topic.go` | Split into `Publish`/`PublishReliable` over a shared `deliver` | done as part of the `cd8195c` behavior fix |
+| `publishWithSendFunc` shared by two paths with different locking needs | `topic.go` | Split into `Publish`/`PublishReliable` over a shared `deliver` | done, `7ee022f` |
+| `Unsubscribe` and `Shutdown` bodies inlined the remove-and-close and close-all logic | `topic.go` | Extract Method (`removeAndClose`, `closeSubscriptions`) | done, `a57615c` |
+| Subscriber channels passed around as bare `chan any`, leaving nowhere to attach per-subscription state | `topic.go`, `subscription.go` | Introduce wrapper type (`subscription`), move send functions beside it | done, `245eb28` |
 | `WithLockFreeHistorySize` sits alone in `topic_lockfree.go`, away from `WithHistorySize` in `pubsub.go`, and duplicates its closure | `topic_lockfree.go`, `pubsub.go` | Move Function, then Extract Function | deferred: `pubsub.go` is not in the Safety Net Map yet (Phase 1 gate) |
 | `topic.go` mixes the `Topic` interface, implementation, options and constructor | `topic.go` | Move Function to separate files | deferred to Phase 4 |
 | `topicWithHistory` and `sliceHistory`/`ringBufferHistory` split a single concern across three types | `history.go` | Consolidate | deferred to Phase 4 (deep-module review) |
