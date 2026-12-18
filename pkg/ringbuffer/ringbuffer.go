@@ -10,11 +10,16 @@ import (
 // It uses atomic operations to allow concurrent reads and writes
 // without mutex contention.
 type RingBuffer struct {
-	buffer   []atomic.Value
+	buffer   []atomic.Value // each slot holds an entry, or nothing until first written
 	size     uint64
 	writePos atomic.Uint64
 	count    atomic.Uint64
 }
+
+// entry wraps a stored message. atomic.Value rejects nil and rejects a store
+// whose concrete type differs from the previous one; storing every message as
+// the same entry type lets a buffer hold anything, nil included.
+type entry struct{ msg any }
 
 // New creates a new ring buffer with the specified capacity.
 func New(size int) *RingBuffer {
@@ -28,7 +33,7 @@ func New(size int) *RingBuffer {
 	return rb
 }
 
-// Push adds a message to the ring buffer.
+// Push adds a message to the ring buffer. Any message is accepted, including nil.
 // This is safe to call concurrently with other Push and GetAll calls.
 func (rb *RingBuffer) Push(msg any) {
 	// Get the next write position atomically
@@ -36,7 +41,7 @@ func (rb *RingBuffer) Push(msg any) {
 	idx := int(pos % rb.size) // #nosec G115 -- result is always < rb.size, which originated from a validated int
 
 	// Store the message
-	rb.buffer[idx].Store(msg)
+	rb.buffer[idx].Store(entry{msg: msg})
 
 	// Update count (capped at size)
 	for {
@@ -70,8 +75,8 @@ func (rb *RingBuffer) GetAll() []any {
 	// Read messages in order
 	for i := range count {
 		idx := int((startPos + i) % rb.size) // #nosec G115 -- result is always < rb.size, which originated from a validated int
-		if val := rb.buffer[idx].Load(); val != nil {
-			result = append(result, val)
+		if stored, ok := rb.buffer[idx].Load().(entry); ok {
+			result = append(result, stored.msg)
 		}
 	}
 

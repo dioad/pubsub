@@ -65,31 +65,23 @@ func TestRingBuffer_New_SizeBelowOneBecomesOne(t *testing.T) {
 	}
 }
 
-// QUIRK: the slots are atomic.Value, which refuses nil and refuses a different
-// concrete type than the slot last held. Push therefore panics for nil, and
-// panics once a lap overwrites a slot with a differently typed message. A
-// lock-free topic exposes both through Publish.
-func TestRingBuffer_Push_QuirkPanicsOnNilAndOnTypeChangeAtASlot(t *testing.T) {
+// Messages of any type, including nil, can be pushed in any order: the
+// buffer must not constrain what a topic's callers publish.
+func TestRingBuffer_Push_AcceptsNilAndMixedTypesAcrossLaps(t *testing.T) {
 	t.Parallel()
+	rb := New(2)
 
-	t.Run("nil", func(t *testing.T) {
-		t.Parallel()
-		assert.PanicsWithValue(t, "sync/atomic: store of nil value into Value", func() { New(2).Push(nil) })
-	})
+	assert.NotPanics(t, func() { pushAll(rb, "a", 1, nil, 2.5, struct{}{}, nil) })
 
-	t.Run("overwriting a slot with another type", func(t *testing.T) {
-		t.Parallel()
-		rb := New(2)
-		pushAll(rb, "a", 1) // different types are fine while the slots are empty
+	assert.Equal(t, []any{struct{}{}, nil}, rb.GetAll())
+	assert.Equal(t, 2, rb.Len())
+}
 
-		assert.PanicsWithValue(t, "sync/atomic: store of inconsistently typed value into Value", func() { rb.Push(2.5) })
-	})
+func TestRingBuffer_GetAll_KeepsANilMessageAmongOthers(t *testing.T) {
+	t.Parallel()
+	rb := New(3)
 
-	t.Run("overwriting a slot with the same type", func(t *testing.T) {
-		t.Parallel()
-		rb := New(2)
+	pushAll(rb, "a", nil, "b")
 
-		assert.NotPanics(t, func() { pushAll(rb, "a", 1, "b", 2) })
-		assert.Equal(t, []any{"b", 2}, rb.GetAll())
-	})
+	assert.Equal(t, []any{"a", nil, "b"}, rb.GetAll())
 }

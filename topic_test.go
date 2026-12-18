@@ -524,20 +524,28 @@ func TestTopic_History_ConcurrentSubscribersSeeEveryMessageExactlyOnce(t *testin
 	}
 }
 
-// A panic while recording history (a lock-free store rejects nil) must not
-// leave the topic locked: the caller may recover, and the topic must stay usable.
+// panickingHistory is a history store whose Push always panics.
+type panickingHistory struct{}
+
+func (panickingHistory) Push(any)      { panic("history store failure") }
+func (panickingHistory) GetAll() []any { return nil }
+func (panickingHistory) Cap() int      { return 1 }
+
+// A panic while recording history must not leave the topic locked: the caller
+// may recover, and the topic must stay usable.
 func TestTopic_Publish_PanicWhileRecordingHistoryDoesNotLeaveTheTopicLocked(t *testing.T) {
 	t.Parallel()
 
 	publishers := map[string]func(Topic){
-		"Publish":         func(topic Topic) { topic.Publish(nil) },
-		"PublishReliable": func(topic Topic) { topic.PublishReliable(nil) },
+		"Publish":         func(topic Topic) { topic.Publish("a") },
+		"PublishReliable": func(topic Topic) { topic.PublishReliable("a") },
 	}
 
 	for name, publish := range publishers {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			topic := NewTopic(WithLockFreeHistory(2))
+			topic := newTopic(NoopObserver{}, "t")
+			topic.history = panickingHistory{}
 
 			require.Panics(t, func() { publish(topic) })
 
@@ -545,13 +553,33 @@ func TestTopic_Publish_PanicWhileRecordingHistoryDoesNotLeaveTheTopicLocked(t *t
 			go func() {
 				defer close(done)
 				topic.Subscribe()
-				topic.Publish("a")
+				topic.Unsubscribe(topic.SubscribeWithBuffer(1))
 			}()
 			select {
 			case <-done:
 			case <-time.After(hangTimeout):
 				require.FailNow(t, "topic is still locked after the recovered panic")
 			}
+		})
+	}
+}
+
+// Whatever callers publish, nil and values of differing types included, every
+// history store must accept it and replay it in order.
+func TestTopic_History_AcceptsAnyMessageIncludingNilAndMixedTypes(t *testing.T) {
+	t.Parallel()
+
+	for name, opt := range map[string]TopicOpt{
+		"history":           WithHistory(2),
+		"lock-free history": WithLockFreeHistory(2),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			topic := NewTopic(opt)
+
+			require.NotPanics(t, func() { topic.Publish("a", 1, nil, 2.5, struct{}{}, nil) })
+
+			assert.Equal(t, []any{struct{}{}, nil}, readAllFromChannel(topic.Subscribe(), settleTime))
 		})
 	}
 }
