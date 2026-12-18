@@ -428,3 +428,23 @@ func TestTopic_Unsubscribe_KeepsRemainingSubscriptionsInOrder(t *testing.T) {
 	assert.Equal(t, "a", <-first)
 	assert.Equal(t, "a", <-last)
 }
+
+func TestTopic_SubscribeFunc_NilFunctionPanicsAtCallSite(t *testing.T) {
+	t.Parallel()
+
+	for name, topic := range map[string]Topic{
+		"plain":     NewTopic(),
+		"history":   NewTopic(WithHistory(2)),
+		"lock-free": NewTopic(WithLockFreeHistory(2)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.PanicsWithValue(t, "pubsub: SubscribeFunc called with a nil function", func() {
+				topic.SubscribeFunc(nil)
+			})
+
+			assert.Zero(t, topic.Publish("a").Deliveries, "a rejected call must not leave a subscription behind")
+		})
+	}
+}

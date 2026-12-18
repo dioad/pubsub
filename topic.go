@@ -10,6 +10,9 @@ import (
 // subscribeWithFunc is a helper that subscribes and calls a function for each message.
 // Used by both pubsubTopic and topicWithHistory to avoid duplication.
 func subscribeWithFunc(subscribeFn func() <-chan any, f func(msg any)) <-chan any {
+	if f == nil {
+		panic("pubsub: SubscribeFunc called with a nil function")
+	}
 	ch := subscribeFn()
 	go func() {
 		for msg := range ch {
@@ -67,7 +70,8 @@ type Topic interface {
 	//
 	// The function runs on a goroutine that exits when the subscription channel is
 	// closed, so unsubscribe or close the topic to release it. The library does not
-	// recover from panics: a panic in f crashes the process.
+	// recover from panics: a panic in f crashes the process. SubscribeFunc panics
+	// immediately if f is nil.
 	SubscribeFunc(f func(msg any)) <-chan any
 
 	// SubscribeWithBuffer returns a channel with a custom buffer size that will receive messages.
