@@ -1,12 +1,12 @@
 # Testing
 
 ## Test Strategy
-- Library tests are white-box (same package) with testify. Characterization tests live in `topic_characterization_test.go` and are named `TestCharacterize_*`.
+- Library tests are white-box (same package) with testify. Tests follow `Test<Type>_<Method>_<scenario>` and live next to their source file; tests that pin suspected bugs live in `topic_quirks_test.go` (names contain `Quirk`). Shared fakes and helpers are in `helpers_test.go` (`recordingObserver`, `isClosed`, timing constants).
 - "Green" means `make verify` (lint, test, build) plus `go test -race ./...`.
 - Line coverage alone overstates how well behavior is pinned: the topic family had 98.3% coverage but only 81.8% mutation efficacy. Mutation testing with `gomutants` is the pinning metric.
 - Re-check command (topic family only):
   `gomutants -cache=off -output <file> -exclude-files '^(pubsub|filter|otelpubsub|examples|internal|pkg)' ./...`
-- Tests marked `QUIRK` pin behavior that may be a bug. Two former QUIRK tests (observer lock scope, `PublishReliable` lock hold) were replaced when those bugs were fixed. Do not change them without a deliberate behavior-change commit and a matching Debt Ledger update.
+- Tests marked `QUIRK` pin behavior that may be a bug. Two former QUIRK tests (observer lock scope, `PublishReliable` lock hold) were replaced when those bugs were fixed. `SubscribeFunc(nil)` is covered by `TestTopic_SubscribeFunc_NilFunctionPanicsAtCallSite`. Do not change them without a deliberate behavior-change commit and a matching Debt Ledger update.
 
 ### Effect sketch and pinch points (`topic.go` family)
 ```
@@ -24,7 +24,7 @@ No seams needed: the `Observer` interface senses every effect and the unexported
 ## Safety Net Map
 | Module | Pinned behaviors | Test files | Gaps |
 |---|---|---|---|
-| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded after publish; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `sharded_test.go`, `topic_characterization_test.go` | Mutation efficacy 94.9% (112 killed, 6 survived) on the post-fix code including `subscription.go`. The six survivors are unobservable: 99ms/101ms timeout (2), capacity arithmetic in `removeAndClose` (3), `break` vs `continue` in `removeAndClose` (1) |
+| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded after publish; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `topic_quirks_test.go`, `topic_lockfree_test.go`, `sharded_test.go`, `observer_test.go` | Mutation efficacy 98.3% (117 killed, 2 survived). The two survivors are unobservable: the 99ms and 101ms variants of `reliableSendTimeout` |
 | `pubsub.go` | Not yet reviewed for pinning | `pubsub_test.go`, `sharded_test.go` | Observer no-op methods 0%; `Feed` 0% in coverage |
 | `filter.go` | Not yet reviewed | `filter_test.go` | Not yet reviewed |
 | `internal/topicstore` | Not yet reviewed | `store_test.go` | Coverage 82.6% |

@@ -3,13 +3,17 @@
 ## Debt Ledger
 | Item | Location | Type | Risk | Effort | Priority | Status |
 |---|---|---|---|---|---|---|
-| Observer re-entrancy deadlock: `OnPublish`, `OnSubscribe` and `OnUnsubscribe` ran under the topic lock, `OnDrop` after release. An observer that called back into the topic could deadlock | `topic.go` | bug | high | M | P1 | **fixed** in `deaed9e`; covered by `TestObserverCallbacks_*` |
-| `PublishReliable` held the read lock for up to 100ms per subscriber per message, so `Subscribe`/`Unsubscribe` blocked meanwhile | `topic.go`, `subscription.go` | design | high | M | P1 | **fixed** in `cad0fa4`; covered by `TestPublishReliable_*` and `TestPublish_ConcurrentWithUnsubscribeAndClose` |
-| History is recorded after publish, not atomically with it; a subscriber joining between the two misses the message in both replay and live delivery | `history.go` `publishAndRecord` | bug (pinned) | medium | M | P2 | open, pinned by `TestCharacterize_HistoryRecordedAfterPublish` |
-| `Close` does not mark the topic closed; later `Subscribe` succeeds and its channel is never closed | `topic.go` `Shutdown` | bug (pinned) | medium | S | P2 | open, pinned by `TestCharacterize_TopicUsableAfterClose` |
+| Observer re-entrancy deadlock: `OnPublish`, `OnSubscribe` and `OnUnsubscribe` ran under the topic lock, `OnDrop` after release. An observer that called back into the topic could deadlock | `topic.go` | bug | high | M | P1 | **fixed** in `deaed9e`; covered by `TestTopic_ObserverCallbacks_*` |
+| `PublishReliable` held the read lock for up to 100ms per subscriber per message, so `Subscribe`/`Unsubscribe` blocked meanwhile | `topic.go`, `subscription.go` | design | high | M | P1 | **fixed** in `cad0fa4`; covered by `TestTopic_PublishReliable_*` and `TestTopic_Publish_ConcurrentWithUnsubscribeAndClose` |
+| History is recorded after publish, not atomically with it; a subscriber joining between the two misses the message in both replay and live delivery | `history.go` `publishAndRecord` | bug (pinned) | medium | M | P2 | open, pinned by `TestTopicWithHistory_Publish_QuirkRecordsAfterPublishing` |
+| `Close` does not mark the topic closed; later `Subscribe` succeeds and its channel is never closed | `topic.go` `Shutdown` | bug (pinned) | medium | S | P2 | open, pinned by `TestTopic_Close_QuirkAllowsLaterUse` |
 | `Shutdown` with an already-cancelled context is a no-op and fires no `OnUnsubscribe` | `topic.go` `Shutdown` | behavior (pinned) | low | S | P3 | open, pinned |
 | `WithLockFreeHistory` silently wins over `WithHistory` | `topic.go` `NewTopic` | API quirk (pinned) | low | S | P3 | open, pinned |
 | `Unsubscribe` of an unknown channel is a silent no-op and does not close it | `topic.go` `Unsubscribe` | API quirk (pinned) | low | S | P3 | open, pinned |
+| `SubscribeFunc(nil)` registered a subscription whose goroutine crashed the process on the first message | `topic.go` `subscribeWithFunc` | bug | medium | S | P2 | **fixed** in `c7ef20e` (behavior change: now panics at the call site, also through `NewPubSub`/`NewShardedPubSub`) |
+| `sliceHistory.Push` evicts with `history[1:]`, so evicted messages stay referenced by the backing array until it is reallocated | `history.go` | memory retention | low | S | P3 | open; behavior-visible only as memory use |
+| Blocked-publish tests wait `settleTime` (20ms) for the publisher to block instead of observing it; deterministic only with a hook between the snapshot and the send | `reliable_test.go` | test determinism | low | M | P3 | open; passed 400 iterations at `-cpu 1,2` under `-race` |
+| Commit `3592beb` fails `make lint` (the new timing constants are unused until the next commit); `75bf393` fixes it | git history | process | low | S | P3 | accepted; keep in mind when bisecting |
 | `Observer` no-op methods and `FeedingFunc.Feed` show 0% coverage | `pubsub.go` | coverage gap | low | S | P3 | open |
 | `topicWithHistory.subscribeWithBuffer` evaluates `history.GetAll()` before `subscribeWithHistory` takes the topic lock, so the "atomic replay" its comment describes does not hold; a message published in between is missed or duplicated | `history.go` | bug (unpinned) | medium | M | P2 | open; fix together with the history-recording-order item |
 | `TestPubSub_AddFeedingFunc_Multiple` is timing-dependent: two feeders publish into a buffer-1 subscriber with non-blocking sends, so the second message is dropped if the reader is slow. Fails on the pristine baseline under CPU pressure (`-cpu 1,2 -count=400`) | `pubsub_test.go` | flaky test | medium | S | P2 | open; `make verify` can fail intermittently |
@@ -29,6 +33,14 @@ Pinned means a test asserts today's behavior, not that the behavior is correct. 
 | Subscriber channels passed around as bare `chan any`, leaving nowhere to attach per-subscription state | `topic.go`, `subscription.go` | Introduce wrapper type (`subscription`), move send functions beside it | done, `245eb28` |
 | `WithLockFreeHistorySize` sits alone in `topic_lockfree.go`, away from `WithHistorySize` in `pubsub.go`, and duplicates its closure | `topic_lockfree.go`, `pubsub.go` | Move Function, then Extract Function | deferred: `pubsub.go` is not in the Safety Net Map yet (Phase 1 gate) |
 | `topic.go` mixes the `Topic` interface, implementation, options and constructor | `topic.go` | Move Function to separate files | deferred to Phase 4 |
+| One concept with three names: `subscribeWithHistory`, `subscribeWithBuffer` alias, `SubscribeWithBuffer` | `topic.go`, `history.go` | Rename Function, Inline Function | done, `42b13b7` |
+| `subscriptions: make([]*subscription, 0)` instead of the zero value | `topic.go` | Remove redundant initialisation | done, `2679ecd` |
+| `removeAndClose` mixed finding, copy-on-write removal and closing | `topic.go` | Extract Function (`removeSubscription`, `withoutIndex`) | done, `a604cd3` |
+| Exported docs named unexported constructors; panic, goroutine-lifetime and observer-callback contracts undocumented; stale `Push` comment | `topic.go`, `history.go` | Comment corrections | done, `3abac27` |
+| Two observer fakes (`mockObserver`, `recordingObserver`) | `observer_test.go`, test helpers | Consolidate | done, `3592beb` |
+| Bare millisecond literals in blocked-publish tests | tests | Replace Magic Number with Constant | done, `75bf393` |
+| Characterization tests in one file with inconsistent names (`TestCharacterize_*` and others) | tests | Move and rename by source file | done, `9f60366` |
+| `newTopicWithHistory`/`newTopicWithLockFreeHistory` differ only in the store; `Publish`/`PublishReliable` share a four-step skeleton | `history.go`, `topic.go` | Extract (not done) | deferred: two occurrences, below the rule of three; revisit in Phase 4 |
 | `topicWithHistory` and `sliceHistory`/`ringBufferHistory` split a single concern across three types | `history.go` | Consolidate | deferred to Phase 4 (deep-module review) |
 
 ## Sprout / Wrap Register
@@ -40,3 +52,7 @@ Not yet set (Phase 6, deferred).
 ## Adopted Conventions
 - Bugs found while characterizing are pinned and ledgered, never silently fixed.
 - Structural and behavioral changes never share a commit.
+- Public methods fail fast at the call site with a `pubsub:`-prefixed panic message, and the library never recovers from panics in user callbacks (`SubscribeFunc` functions, observers).
+- Exported docs never mention unexported names.
+- Tests are named `Test<Type>_<Method>_<scenario>`, live in the test file matching their source file, and tests that pin suspected bugs live together in `topic_quirks_test.go` with `Quirk` in the name.
+- One verb per concept: subscribe, unsubscribe, deliver, notify.

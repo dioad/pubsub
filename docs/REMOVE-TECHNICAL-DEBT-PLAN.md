@@ -14,7 +14,7 @@
 |---|---|---|---|---|
 | 1 | working-with-legacy-code | done | TESTING.md + TECH-DEBT.md | 2026-12-18 |
 | 2 | refactoring-patterns | done | TECH-DEBT.md | 2026-12-18 |
-| 3 | clean-code | pending | TECH-DEBT.md | |
+| 3 | clean-code | done | TECH-DEBT.md | 2026-12-18 |
 | 4 | software-design-philosophy | pending | TECH-DEBT.md | |
 | 5 | clean-architecture | deferred: small library; revisit if boundaries become a bottleneck | ARCHITECTURE.md | 2026-12-18 |
 | 6 | pragmatic-programmer | deferred: outside requested scope (Phases 1-4) | TECH-DEBT.md | 2026-12-18 |
@@ -36,8 +36,15 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 2 | The first versions of the two P1 fixes also contained structural extractions, which broke "structure and behavior never share a commit". On the user's instruction the unpushed history was rewritten: structure-only commits `a57615c`, `7ee022f`, `245eb28` now precede the behavior commits `deaed9e` and `cad0fa4`, whose trees are byte-identical to the originals. Each refactor commit passes the existing tests unmodified | Backup of the pre-split history: local branch `backup/pre-split` (delete when no longer wanted) |
 | 2026-12-18 | 2 | `Publish` keeps the topic read lock; only `PublishReliable` uses a snapshot plus per-subscription lock | Per-subscription locking on the hot path cost 15-33% in benchmarks; the split restored the previous numbers |
 
+| 2026-12-18 | 3 | Review score for the topic family was 7/10 (names 7, functions 8, comments 6, error handling 6, tests 7, smells 7); after the fixes I rate it 8/10, with the remaining gaps as ledger or Smell Inventory rows | Self-assessed, not independently reviewed |
+| 2026-12-18 | 3 | Applied fixes 1-8; fixes 9 (history eviction retention) and 10 (duplicated constructors) logged, not fixed | 9 is a memory behavior change; 10 is below the rule of three |
+| 2026-12-18 | 3 | Adopted four conventions (fail fast with `pubsub:` panics and no recover; exported docs name no unexported identifiers; `Test<Type>_<Method>_<scenario>` with quirks together; one verb per concept) | User approved all four |
+| 2026-12-18 | 3 | `SubscribeFunc(nil)` now panics at the call site (behavior change, `c7ef20e`) | Public API; it previously crashed the process later in a goroutine |
+| 2026-12-18 | 3 | An earlier finding that `PublishResult.Drops` documentation was inaccurate was a false alarm and left unchanged | `PublishResult` is only returned by the non-blocking `Publish` |
+| 2026-12-18 | 3 | A gograph hook blocked a `grep` over Go test symbols and gograph was not connected, so that search was not retried by another route; remaining work used files already being edited and compiler feedback | Respect the user's guard; record the gap |
+
 ## Next Actions
-- [ ] Phase 3 (clean-code) on the topic family
+- [ ] Phase 4 (software-design-philosophy) on the topic family: `topicWithHistory` wrapper, `topic.go` file layout, constructor duplication
 - [ ] Characterization backlog: `pubsub.go`, `internal/topicstore`, `filter.go`, `otelpubsub` (see TESTING.md)
 - [ ] Ledger P1: `go.mod`/`go.sum` build only through the parent `go.work`; needs `go mod tidy` (owner's files, not touched)
 - [ ] Ledger P2: history replay atomicity and recording order; two flaky tests
