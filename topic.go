@@ -110,8 +110,13 @@ type PublishResult struct {
 //   - history is recorded while mu is held for reading, in the same step that
 //     delivers (Publish) or chooses the recipients (PublishReliable), and is
 //     replayed while mu is held for writing. A subscriber therefore joins either
-//     before a message, and receives it live, or after it, and receives it from
-//     the replay: never both and never neither.
+//     before a message, and receives it live, or after it, and finds it in the
+//     replay: never both and never neither. Replay is still limited by the
+//     subscriber's buffer; see subscribe.
+//   - The cost of that guarantee is that every Subscribe on a topic with history
+//     holds mu for writing while the history is copied, so publishers wait for a
+//     time proportional to the history size. Pushing to the lock-free store keeps
+//     recording cheap, but it does not shorten that wait.
 type pubsubTopic struct {
 	mu            sync.RWMutex
 	subscriptions []*subscription
@@ -201,8 +206,10 @@ func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
 // subscribe creates a subscription channel with the given buffer size,
 // pre-fills it with the history, and registers it. Replay and registration
 // happen under one write lock, so no message can be published in between:
-// replayed messages always precede live ones, and every message reaches the
-// subscriber exactly once.
+// replayed messages always precede live ones, and no message is both replayed
+// and delivered live or neither. That holds as long as the buffer has room for
+// the history: replay fills the buffer oldest-first and silently discards the
+// rest, so a buffer smaller than the history loses the newest history messages.
 func (t *pubsubTopic) subscribe(size int) chan any {
 	sub := newSubscription(size)
 
