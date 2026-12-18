@@ -583,3 +583,53 @@ func TestTopic_History_AcceptsAnyMessageIncludingNilAndMixedTypes(t *testing.T) 
 		})
 	}
 }
+
+// When the subscriber's buffer cannot hold the whole history, replay keeps the
+// most recent messages, which are the ones a late joiner most needs, and the
+// result is still oldest-first. An unbuffered subscriber gets no replay because
+// nothing can be delivered without a receiver.
+func TestTopic_SubscribeWithBuffer_ReplaysTheMostRecentMessagesThatFit(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		bufferSize int
+		want       []any
+	}{
+		"unbuffered gets no replay": {0, nil},
+		"one":                       {1, []any{"e"}},
+		"smaller than history":      {2, []any{"d", "e"}},
+		"as large as history":       {5, []any{"a", "b", "c", "d", "e"}},
+		"larger than history":       {9, []any{"a", "b", "c", "d", "e"}},
+	}
+
+	for storeName, opt := range map[string]TopicOpt{"history": WithHistory(5), "lock-free history": WithLockFreeHistory(5)} {
+		for name, tc := range tests {
+			t.Run(storeName+"/"+name, func(t *testing.T) {
+				t.Parallel()
+				topic := NewTopic(opt)
+				topic.Publish("a", "b", "c", "d", "e")
+
+				ch := topic.SubscribeWithBuffer(tc.bufferSize)
+
+				var got []any
+				for len(ch) > 0 {
+					got = append(got, <-ch)
+				}
+				assert.Equal(t, tc.want, got)
+			})
+		}
+	}
+}
+
+// Live messages published after a truncated replay follow it in order.
+func TestTopic_SubscribeWithBuffer_TruncatedReplayIsFollowedByLiveMessages(t *testing.T) {
+	t.Parallel()
+	topic := NewTopic(WithHistory(5))
+	topic.Publish("a", "b", "c", "d", "e")
+
+	ch := topic.SubscribeWithBuffer(3) // replays "c", "d", "e"
+	assert.Equal(t, "c", <-ch)         // makes room for one live message
+	topic.Publish("f")
+
+	assert.Equal(t, []any{"d", "e", "f"}, receiveN(t, ch, 3))
+}

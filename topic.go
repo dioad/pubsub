@@ -63,6 +63,9 @@ type Topic interface {
 	// SubscribeWithBuffer returns a channel with a custom buffer size that will receive messages.
 	// Larger buffer sizes can help prevent message loss when subscribers can't keep up.
 	// A negative size panics.
+	// If the topic has history, the channel is first filled with the most recent
+	// history messages that fit in the buffer, oldest first; a buffer of size zero
+	// receives no history.
 	SubscribeWithBuffer(size int) <-chan any
 
 	// Unsubscribe removes a channel from the list of subscribers and closes the channel.
@@ -111,8 +114,8 @@ type PublishResult struct {
 //     delivers (Publish) or chooses the recipients (PublishReliable), and is
 //     replayed while mu is held for writing. A subscriber therefore joins either
 //     before a message, and receives it live, or after it, and finds it in the
-//     replay: never both and never neither. Replay is still limited by the
-//     subscriber's buffer; see subscribe.
+//     replay: never both and never neither. A buffer too small for the history
+//     receives the most recent messages that fit; see subscribe.
 //   - The cost of that guarantee is that every Subscribe on a topic with history
 //     holds mu for writing while the history is copied, so publishers wait for a
 //     time proportional to the history size. Pushing to the lock-free store keeps
@@ -224,9 +227,10 @@ func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
 // pre-fills it with the history, and registers it. Replay and registration
 // happen under one write lock, so no message can be published in between:
 // replayed messages always precede live ones, and no message is both replayed
-// and delivered live or neither. That holds as long as the buffer has room for
-// the history: replay fills the buffer oldest-first and silently discards the
-// rest, so a buffer smaller than the history loses the newest history messages.
+// and delivered live or neither. A buffer too small for the whole history
+// receives the most recent messages that fit, oldest first; an unbuffered
+// subscription receives no replay because nothing can be delivered without a
+// receiver.
 func (t *pubsubTopic) subscribe(size int) chan any {
 	sub := newSubscription(size)
 
@@ -239,17 +243,18 @@ func (t *pubsubTopic) subscribe(size int) chan any {
 	return sub.ch
 }
 
-// replayInto copies the history into sub's buffer, dropping what does not fit.
-// The caller must hold t.mu for writing.
+// replayInto fills sub's empty buffer with the most recent history messages
+// that fit, oldest first. The caller must hold t.mu for writing.
 func (t *pubsubTopic) replayInto(sub *subscription) {
 	if t.history == nil {
 		return
 	}
-	for _, m := range t.history.GetAll() {
-		select {
-		case sub.ch <- m:
-		default:
-		}
+	replay := t.history.GetAll()
+	if room := cap(sub.ch); len(replay) > room {
+		replay = replay[len(replay)-room:]
+	}
+	for _, m := range replay {
+		sub.ch <- m // never blocks: the buffer is empty and replay fits in it
 	}
 }
 
