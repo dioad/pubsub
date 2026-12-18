@@ -565,3 +565,45 @@ func TestCharacterize_WithLockFreeHistorySize_PubSubOption(t *testing.T) {
 	ch := topic.Subscribe()
 	assert.Equal(t, []any{"c", "d", "e"}, []any{<-ch, <-ch, <-ch})
 }
+
+func TestUnsubscribe_KeepsRemainingSubscriptionsInOrder(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	first := topic.SubscribeWithBuffer(1)
+	middle := topic.SubscribeWithBuffer(1)
+	last := topic.SubscribeWithBuffer(1)
+
+	topic.Unsubscribe(middle)
+
+	assert.True(t, isClosed(middle))
+	assert.Equal(t, PublishResult{Deliveries: 2}, topic.Publish("a"))
+	assert.Equal(t, "a", <-first)
+	assert.Equal(t, "a", <-last)
+}
+
+func TestPublishReliable_NotifiesObserver(t *testing.T) {
+	t.Parallel()
+
+	obs := &recordingObserver{}
+	topic := NewTopic(WithTopicObserver(obs))
+	ch := topic.SubscribeWithBuffer(2)
+
+	assert.Equal(t, 2, topic.PublishReliable("a", "b"))
+
+	assert.Equal(t, 2, obs.counts().Publishes)
+	assert.Zero(t, obs.counts().Drops)
+	assert.Equal(t, []any{"a", "b"}, []any{<-ch, <-ch})
+}
+
+func TestPublishReliable_ReportsDropsToObserver(t *testing.T) {
+	t.Parallel()
+
+	obs := &recordingObserver{}
+	topic := NewTopic(WithTopicObserver(obs))
+	topic.SubscribeUnbuffered() // never read
+
+	assert.Zero(t, topic.PublishReliable("a"))
+
+	assert.Equal(t, 1, obs.counts().Drops)
+}
