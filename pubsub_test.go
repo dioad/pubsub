@@ -276,7 +276,10 @@ func TestPubSub_AddFeedingFunc(t *testing.T) {
 func TestPubSub_AddFeedingFunc_Multiple(t *testing.T) {
 	t.Parallel()
 	ps := NewPubSub()
-	ch := ps.Subscribe("topic1")
+	// Publish never blocks, so the buffer must hold both messages: with the
+	// default size of one, the second is dropped whenever the reader is slower
+	// than the second feeder.
+	ch := ps.SubscribeWithBuffer("topic1", 2)
 
 	feedCh1 := make(chan *EventTuple, 1)
 	feedCh2 := make(chan *EventTuple, 1)
@@ -287,10 +290,7 @@ func TestPubSub_AddFeedingFunc_Multiple(t *testing.T) {
 	feedCh1 <- &EventTuple{Topic: "topic1", Event: "msg1"}
 	feedCh2 <- &EventTuple{Topic: "topic1", Event: "msg2"}
 
-	received := readAllFromChannel(ch, 50*time.Millisecond)
-	expected := []any{"msg1", "msg2"}
-
-	assert.ElementsMatch(t, expected, received)
+	assert.ElementsMatch(t, []any{"msg1", "msg2"}, receiveN(t, ch, 2))
 }
 
 func TestPubSub_SubscribeFunc_NilFunctionPanicsAndLeavesPubSubUsable(t *testing.T) {

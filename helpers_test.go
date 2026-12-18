@@ -2,7 +2,10 @@ package pubsub
 
 import (
 	"sync"
+	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 const (
@@ -14,6 +17,26 @@ const (
 	// immediate before deciding it is stuck.
 	hangTimeout = 2 * time.Second
 )
+
+// receiveN reads exactly n values from ch, failing the test if they do not all
+// arrive within hangTimeout. Unlike readAllFromChannel it waits for the event
+// rather than for silence, so a slow machine cannot make it return early.
+func receiveN[T any](t *testing.T, ch <-chan T, n int) []T {
+	t.Helper()
+
+	got := make([]T, 0, n)
+	timeout := time.After(hangTimeout)
+	for len(got) < n {
+		select {
+		case v, open := <-ch:
+			require.True(t, open, "channel closed after %d of %d values", len(got), n)
+			got = append(got, v)
+		case <-timeout:
+			require.FailNowf(t, "timed out", "received %d of %d values", len(got), n)
+		}
+	}
+	return got
+}
 
 // observerCounts is the number of callbacks an observer has received.
 type observerCounts struct {

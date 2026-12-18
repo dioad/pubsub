@@ -218,25 +218,49 @@ func TestApplyChan_ChannelCapacity(t *testing.T) {
 }
 
 // TestApplyChan_UnbufferedChannel tests with unbuffered channels.
-func TestApplyChan_UnbufferedChannel(t *testing.T) {
+// An unbuffered output cannot hold a message: the transform delivers only to a
+// receiver that is already waiting, and otherwise drops, by design.
+func TestApplyChan_UnbufferedChannel_DropsWhenNoReceiverIsWaiting(t *testing.T) {
 	t.Parallel()
 	input := make(chan int)
+	output, metrics := ApplyChanWithMetrics(input, func(i int) (string, error) {
+		return strconv.Itoa(i), nil
+	}, nil)
 
+	input <- 42 // returns once the transform goroutine has taken the value
+
+	// Nobody has received yet, so the only possible outcome is a drop.
+	require.Eventually(t, func() bool { return metrics.GetDropped() == 1 }, hangTimeout, time.Millisecond)
+	close(input)
+
+	_, open := <-output
+	assert.False(t, open, "the dropped message is never delivered")
+}
+
+func TestApplyChan_UnbufferedChannel_DeliversToAWaitingReceiver(t *testing.T) {
+	t.Parallel()
+	input := make(chan int)
 	output := ApplyChan(input, func(i int) (string, error) {
 		return strconv.Itoa(i), nil
 	})
 
-	// Send data in goroutine to avoid blocking
-	go func() {
-		input <- 42
-		close(input)
-	}()
+	received := make(chan string, 1)
+	go func() { received <- <-output }()
 
-	// Collect results
-	results := readAllFromChannel(output, 10*time.Millisecond)
-
-	require.Len(t, results, 1)
-	assert.Equal(t, "42", results[0])
+	// The receiver may not be waiting yet, in which case that message is
+	// dropped, so keep offering until one is delivered.
+	deadline := time.After(hangTimeout)
+	for {
+		select {
+		case got := <-received:
+			assert.Equal(t, "42", got)
+			close(input)
+			return
+		case <-deadline:
+			require.FailNow(t, "no message was delivered to the waiting receiver")
+		case input <- 42:
+		}
+	}
 }
 
 // TestApplyChan_RaceConditions tests for race conditions with concurrent access.
