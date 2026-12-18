@@ -355,7 +355,7 @@ func TestObserverCallbacks_MayReenterTopic(t *testing.T) {
 
 			select {
 			case <-done:
-			case <-time.After(2 * time.Second):
+			case <-time.After(hangTimeout):
 				t.Fatal("observer callback deadlocked on the topic lock")
 			}
 		})
@@ -373,8 +373,8 @@ func TestCharacterize_PublishReliable_TimesOutOnUnreadSubscriber(t *testing.T) {
 	elapsed := time.Since(start)
 
 	assert.Zero(t, deliveries)
-	assert.GreaterOrEqual(t, elapsed, 100*time.Millisecond, "send waits the full 100ms timeout")
-	assert.Less(t, elapsed, 2*time.Second)
+	assert.GreaterOrEqual(t, elapsed, reliableSendTimeout, "send waits the full timeout")
+	assert.Less(t, elapsed, hangTimeout)
 }
 
 // publishReliableInBackground starts a PublishReliable that blocks on an unread
@@ -384,7 +384,7 @@ func publishReliableInBackground(topic Topic) (<-chan any, <-chan int) {
 	blocked := topic.SubscribeUnbuffered()
 	done := make(chan int, 1)
 	go func() { done <- topic.PublishReliable("a") }()
-	time.Sleep(20 * time.Millisecond) // let the publisher block on the subscriber
+	time.Sleep(settleTime) // let the publisher block on the subscriber
 	return blocked, done
 }
 
@@ -407,7 +407,7 @@ func TestPublishReliable_DoesNotBlockTopicOperations(t *testing.T) {
 	case <-ops:
 	case <-result:
 		t.Fatal("PublishReliable returned before the other operations; the test did not overlap them")
-	case <-time.After(80 * time.Millisecond):
+	case <-time.After(reliableSendTimeout - settleTime):
 		t.Fatal("Subscribe, Publish or Unsubscribe blocked behind PublishReliable")
 	}
 	assert.Zero(t, <-result)
@@ -424,7 +424,7 @@ func TestPublishReliable_UnsubscribeWakesBlockedSend(t *testing.T) {
 	topic.Unsubscribe(blocked)
 
 	assert.Zero(t, <-result)
-	assert.Less(t, time.Since(start), 90*time.Millisecond, "send should not wait out the timeout")
+	assert.Less(t, time.Since(start), reliableSendTimeout-settleTime/2, "send should not wait out the timeout")
 	assert.True(t, isClosed(blocked))
 }
 
@@ -543,14 +543,14 @@ func TestPublishReliable_SnapshotContainsUnsubscribedSubscription(t *testing.T) 
 
 	result := make(chan int, 1)
 	go func() { result <- topic.PublishReliable("a") }()
-	time.Sleep(20 * time.Millisecond) // the publish is now blocked on the first subscriber
+	time.Sleep(settleTime) // the publish is now blocked on the first subscriber
 
 	topic.Unsubscribe(removed)
 
 	select {
 	case deliveries := <-result:
 		assert.Zero(t, deliveries)
-	case <-time.After(2 * time.Second):
+	case <-time.After(hangTimeout):
 		t.Fatal("PublishReliable hung on an unsubscribed subscription")
 	}
 	assert.True(t, isClosed(removed))
