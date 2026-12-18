@@ -239,6 +239,12 @@ func (t *pubsubTopic) Unsubscribe(ch <-chan any) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.removeAndClose(ch)
+}
+
+// removeAndClose removes ch from the subscriptions and closes it.
+// The caller must hold t.mu for writing.
+func (t *pubsubTopic) removeAndClose(ch <-chan any) {
 	for i, sub := range t.subscriptions {
 		if ch == sub {
 			t.observer.OnUnsubscribe(t.name)
@@ -254,6 +260,12 @@ func (t *pubsubTopic) Shutdown(ctx context.Context) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
+	t.closeSubscriptions(ctx)
+}
+
+// closeSubscriptions closes every subscription it reaches before ctx is done and
+// keeps the rest registered. The caller must hold t.mu for writing.
+func (t *pubsubTopic) closeSubscriptions(ctx context.Context) {
 	remaining := t.subscriptions[:0]
 	for _, sub := range t.subscriptions {
 		select {
