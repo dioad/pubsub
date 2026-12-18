@@ -198,10 +198,12 @@ func (t *pubsubTopic) subscribeWithBuffer(size int) chan any {
 	return t.subscribeWithHistory(size, nil)
 }
 
-// subscribeWithHistory atomically creates a subscription channel, pre-fills it with
-// the provided history messages, and registers it — all under the same lock. This
-// prevents a race where a publish between subscribe and history-replay would deliver
-// the same message twice (once live, once from history).
+// subscribeWithHistory creates a subscription channel, pre-fills it with the
+// provided history messages, and then registers it. The channel is not visible to
+// publishers until it is registered, so replayed messages always precede live ones.
+// The history slice is a snapshot taken by the caller before registration; a message
+// published after that snapshot but before registration is neither replayed nor
+// delivered live (see the history entries in docs/TECH-DEBT.md).
 func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
 	sub := newSubscription(size)
 	for _, m := range history {

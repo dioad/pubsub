@@ -143,9 +143,8 @@ func (t *topicWithHistory) SubscribeWithBuffer(size int) <-chan any {
 	return t.subscribeWithBuffer(size)
 }
 
-// subscribeWithBuffer creates a subscription and sends historical messages.
-// History is pre-filled inside the topic lock to avoid duplicate delivery of messages
-// published between subscription and history replay.
+// subscribeWithBuffer creates a subscription pre-filled with a snapshot of the history.
+// The snapshot is taken here, before the subscription is registered with the topic.
 func (t *topicWithHistory) subscribeWithBuffer(size int) chan any {
 	return t.topic.subscribeWithHistory(size, t.history.GetAll())
 }
