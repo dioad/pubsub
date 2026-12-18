@@ -5,22 +5,9 @@ import (
 	"slices"
 	"sync"
 	"time"
-)
 
-// subscribeWithFunc is a helper that subscribes and calls a function for each message.
-// Used by both pubsubTopic and topicWithHistory to avoid duplication.
-func subscribeWithFunc(subscribeFn func() <-chan any, f func(msg any)) <-chan any {
-	if f == nil {
-		panic("pubsub: SubscribeFunc called with a nil function")
-	}
-	ch := subscribeFn()
-	go func() {
-		for msg := range ch {
-			f(msg)
-		}
-	}()
-	return ch
-}
+	"github.com/dioad/pubsub/pkg/ringbuffer"
+)
 
 // Topic is a simple, single topic, publish/subscribe interface.
 // It provides methods to publish messages, subscribe to messages,
@@ -112,6 +99,10 @@ type pubsubTopic struct {
 	subscriptions []*subscription
 	observer      Observer
 	name          string
+
+	// history records published messages for replay to new subscribers.
+	// It is nil when the topic has no history.
+	history historyStore
 }
 
 const (
@@ -171,6 +162,7 @@ func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 	t.mu.RUnlock()
 
 	t.notifyDrops(drops)
+	t.record(msg)
 	return PublishResult{Deliveries: deliveries, Drops: len(drops)}
 }
 
@@ -190,25 +182,41 @@ func (t *pubsubTopic) PublishReliable(msg ...any) int {
 	deliveries, drops := deliver(subs, msg, sendWithTimeout)
 
 	t.notifyDrops(drops)
+	t.record(msg)
 	return deliveries
+}
+
+// record stores msg in the history, if the topic has one.
+func (t *pubsubTopic) record(msg []any) {
+	if t.history == nil {
+		return
+	}
+	for _, m := range msg {
+		t.history.Push(m)
+	}
 }
 
 // SubscribeWithBuffer returns a channel that will receive messages published to the topic.
 //
 // The channel will have a buffer of `size` messages.
 func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
-	return t.subscribe(size, nil)
+	return t.subscribe(size)
 }
 
-// subscribe creates a subscription channel, pre-fills it with the
-// provided history messages, and then registers it. The channel is not visible to
-// publishers until it is registered, so replayed messages always precede live ones.
-// The history slice is a snapshot taken by the caller before registration; a message
+// subscribe creates a subscription channel with the given buffer size, pre-fills
+// it with a snapshot of the history, and then registers it. The channel is not
+// visible to publishers until it is registered, so replayed messages always
+// precede live ones. The snapshot is taken before registration; a message
 // published after that snapshot but before registration is neither replayed nor
 // delivered live (see the history entries in docs/TECH-DEBT.md).
-func (t *pubsubTopic) subscribe(size int, history []any) chan any {
+func (t *pubsubTopic) subscribe(size int) chan any {
+	var replay []any
+	if t.history != nil {
+		replay = t.history.GetAll()
+	}
+
 	sub := newSubscription(size)
-	for _, m := range history {
+	for _, m := range replay {
 		select {
 		case sub.ch <- m:
 		default:
@@ -223,23 +231,42 @@ func (t *pubsubTopic) subscribe(size int, history []any) chan any {
 	return sub.ch
 }
 
+// defaultBuffer is the buffer size used by Subscribe. With history it is sized to
+// the history capacity plus a burst allowance, so that history replay and
+// concurrent live messages do not block each other.
+func (t *pubsubTopic) defaultBuffer() int {
+	if t.history == nil {
+		return defaultSubscriberBuffer
+	}
+	return t.history.Cap() * historyBurstFactor
+}
+
 // SubscribeFunc subscribes to the topic and calls the provided function for each message.
 // Returns the subscription channel that can be used to unsubscribe later.
 // If the topic has history enabled, the function will be called for historical messages.
 func (t *pubsubTopic) SubscribeFunc(f func(msg any)) <-chan any {
-	return subscribeWithFunc(t.Subscribe, f)
+	if f == nil {
+		panic("pubsub: SubscribeFunc called with a nil function")
+	}
+	ch := t.Subscribe()
+	go func() {
+		for msg := range ch {
+			f(msg)
+		}
+	}()
+	return ch
 }
 
 // Subscribe returns a channel that will receive messages published to the topic.
 // Uses a small buffer to prevent message loss with non-blocking sends.
 func (t *pubsubTopic) Subscribe() <-chan any {
-	return t.subscribe(defaultSubscriberBuffer, nil)
+	return t.subscribe(t.defaultBuffer())
 }
 
 // SubscribeUnbuffered returns an unbuffered channel that will receive messages.
 // Should be used with PublishReliable for guaranteed message delivery.
 func (t *pubsubTopic) SubscribeUnbuffered() <-chan any {
-	return t.subscribe(0, nil)
+	return t.subscribe(0)
 }
 
 // Unsubscribe removes a channel from the list of subscribers and closes the channel.
@@ -389,13 +416,12 @@ func NewTopic(opts ...TopicOpt) Topic {
 		opt(cfg)
 	}
 
-	if cfg.lockFreeSize > 0 {
-		return newTopicWithLockFreeHistory(cfg.observer, cfg.lockFreeSize, cfg.name)
+	t := newTopic(cfg.observer, cfg.name)
+	switch {
+	case cfg.lockFreeSize > 0: // wins if both history options are set
+		t.history = ringbuffer.New(cfg.lockFreeSize)
+	case cfg.historySize > 0:
+		t.history = newSliceHistory(cfg.historySize)
 	}
-
-	if cfg.historySize > 0 {
-		return newTopicWithHistory(cfg.observer, cfg.historySize, cfg.name)
-	}
-
-	return newTopic(cfg.observer, cfg.name)
+	return t
 }

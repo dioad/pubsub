@@ -1,11 +1,6 @@
 package pubsub
 
-import (
-	"context"
-	"sync"
-
-	"github.com/dioad/pubsub/pkg/ringbuffer"
-)
+import "sync"
 
 // historyStore defines the interface for message history storage. Besides
 // sliceHistory, *ringbuffer.RingBuffer satisfies it directly.
@@ -62,88 +57,3 @@ func (h *sliceHistory) Cap() int {
 // historyBurstFactor sizes a history subscription's buffer as a multiple of the
 // history capacity, leaving room for live messages that arrive during replay.
 const historyBurstFactor = 2
-
-// topicWithHistory implements the Topic interface and maintains a history
-// of published messages using the provided history store.
-type topicWithHistory struct {
-	topic   *pubsubTopic
-	history historyStore
-}
-
-// newTopicWithHistory creates a new Topic instance with mutex-protected history.
-func newTopicWithHistory(o Observer, size int, name string) Topic {
-	return &topicWithHistory{
-		topic:   newTopic(o, name),
-		history: newSliceHistory(size),
-	}
-}
-
-// newTopicWithLockFreeHistory creates a new Topic with lock-free history.
-func newTopicWithLockFreeHistory(o Observer, size int, name string) Topic {
-	return &topicWithHistory{
-		topic:   newTopic(o, name),
-		history: ringbuffer.New(size),
-	}
-}
-
-// publishAndRecord publishes messages via publishFn and records them in history.
-func publishAndRecord[T any](t *topicWithHistory, publishFn func(...any) T, msg ...any) T {
-	res := publishFn(msg...)
-	for _, m := range msg {
-		t.history.Push(m)
-	}
-	return res
-}
-
-// Publish publishes a message to the topic and stores it in history.
-func (t *topicWithHistory) Publish(msg ...any) PublishResult {
-	return publishAndRecord(t, t.topic.Publish, msg...)
-}
-
-// PublishReliable publishes a message using blocking sends with timeout.
-func (t *topicWithHistory) PublishReliable(msg ...any) int {
-	return publishAndRecord(t, t.topic.PublishReliable, msg...)
-}
-
-// Subscribe returns a channel that will receive messages.
-// The channel buffer is sized to history capacity plus a small burst allowance
-// so that history replay and concurrent live messages do not block each other.
-func (t *topicWithHistory) Subscribe() <-chan any {
-	return t.subscribe(t.history.Cap() * historyBurstFactor)
-}
-
-// SubscribeWithBuffer returns a channel with a custom buffer size.
-func (t *topicWithHistory) SubscribeWithBuffer(size int) <-chan any {
-	return t.subscribe(size)
-}
-
-// subscribe creates a subscription pre-filled with a snapshot of the history.
-// The snapshot is taken here, before the subscription is registered with the topic.
-func (t *topicWithHistory) subscribe(size int) chan any {
-	return t.topic.subscribe(size, t.history.GetAll())
-}
-
-// SubscribeFunc subscribes and calls the function for each message.
-func (t *topicWithHistory) SubscribeFunc(f func(msg any)) <-chan any {
-	return subscribeWithFunc(t.Subscribe, f)
-}
-
-// SubscribeUnbuffered returns an unbuffered channel.
-func (t *topicWithHistory) SubscribeUnbuffered() <-chan any {
-	return t.subscribe(0)
-}
-
-// Unsubscribe removes a subscription.
-func (t *topicWithHistory) Unsubscribe(ch <-chan any) {
-	t.topic.Unsubscribe(ch)
-}
-
-// Close shuts down the topic and closes all subscription channels.
-func (t *topicWithHistory) Close() {
-	t.topic.Close()
-}
-
-// Shutdown closes all subscriptions with context for timeout support.
-func (t *topicWithHistory) Shutdown(ctx context.Context) {
-	t.topic.Shutdown(ctx)
-}
