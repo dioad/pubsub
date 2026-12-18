@@ -1,6 +1,7 @@
 package pubsub
 
 import (
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -444,6 +445,81 @@ func TestTopic_SubscribeFunc_NilFunctionPanicsAtCallSite(t *testing.T) {
 			})
 
 			assert.Zero(t, topic.Publish("a").Deliveries, "a rejected call must not leave a subscription behind")
+		})
+	}
+}
+
+// A subscriber that joins after a message was delivered must find it in the
+// replay: delivery and recording happen as one step as far as subscribers see.
+func TestTopic_Publish_SubscriberJoiningDuringOnDropReplaysTheMessage(t *testing.T) {
+	t.Parallel()
+
+	obs := &recordingObserver{}
+	topic := NewTopic(WithTopicObserver(obs), WithHistory(5))
+	topic.SubscribeUnbuffered() // never read, so the publish drops and calls OnDrop
+
+	var late <-chan any
+	obs.onDropHook = func() { late = topic.SubscribeWithBuffer(5) }
+
+	topic.Publish("a")
+
+	require.NotNil(t, late)
+	assert.Equal(t, []any{"a"}, readAllFromChannel(late, 20*time.Millisecond))
+}
+
+// Subscribers that join while messages are being published must see every
+// message exactly once, in order: either live or from the replay, never both,
+// never neither.
+func TestTopic_History_ConcurrentSubscribersSeeEveryMessageExactlyOnce(t *testing.T) {
+	t.Parallel()
+
+	const messages = 500
+	want := make([]any, messages)
+	for i := range want {
+		want[i] = i
+	}
+
+	tests := map[string]struct {
+		opt     TopicOpt
+		publish func(topic Topic, msg any)
+	}{
+		"history/Publish":                   {WithHistory(messages), func(topic Topic, msg any) { topic.Publish(msg) }},
+		"lock-free history/Publish":         {WithLockFreeHistory(messages), func(topic Topic, msg any) { topic.Publish(msg) }},
+		"history/PublishReliable":           {WithHistory(messages), func(topic Topic, msg any) { topic.PublishReliable(msg) }},
+		"lock-free history/PublishReliable": {WithLockFreeHistory(messages), func(topic Topic, msg any) { topic.PublishReliable(msg) }},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			topic := NewTopic(tc.opt)
+
+			subscribers := make(chan (<-chan any), 64)
+			var wg sync.WaitGroup
+			wg.Add(2)
+			go func() {
+				defer wg.Done()
+				for i := range messages {
+					tc.publish(topic, i)
+				}
+			}()
+			go func() {
+				defer wg.Done()
+				for range 50 {
+					subscribers <- topic.Subscribe()
+					runtime.Gosched()
+				}
+			}()
+			wg.Wait()
+			close(subscribers)
+
+			for ch := range subscribers {
+				got := make([]any, 0, messages)
+				for len(ch) > 0 {
+					got = append(got, <-ch)
+				}
+				assert.Equal(t, want, got)
+			}
 		})
 	}
 }

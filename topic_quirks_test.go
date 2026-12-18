@@ -8,10 +8,8 @@ package pubsub
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // QUIRK: Close does not mark the topic closed; it can be used again.
@@ -39,26 +37,6 @@ func TestTopic_Unsubscribe_QuirkUnknownChannelIsNoop(t *testing.T) {
 
 	assert.False(t, isClosed(foreign))
 	assert.Zero(t, obs.counts().Unsubscribes)
-}
-
-// QUIRK: history is recorded after the message is delivered, so a subscriber
-// that joins in between (here from OnDrop, which runs after delivery) sees the
-// message in neither live delivery nor replay.
-func TestTopic_Publish_QuirkMessageMissedByLateSubscriberIsRecordedAfterwards(t *testing.T) {
-	t.Parallel()
-
-	obs := &recordingObserver{}
-	topic := NewTopic(WithTopicObserver(obs), WithHistory(5))
-	topic.SubscribeUnbuffered() // never read, so the publish drops and calls OnDrop
-
-	var late <-chan any
-	obs.onDropHook = func() { late = topic.SubscribeWithBuffer(5) }
-
-	topic.Publish("a")
-
-	require.NotNil(t, late)
-	assert.Empty(t, readAllFromChannel(late, 20*time.Millisecond), "the late subscriber never sees the message")
-	assert.Equal(t, []any{"a"}, readAllFromChannel(topic.Subscribe(), 20*time.Millisecond), "but it is in history afterwards")
 }
 
 // QUIRK: an already-cancelled context makes Shutdown a no-op; subscriptions

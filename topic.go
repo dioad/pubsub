@@ -107,8 +107,11 @@ type PublishResult struct {
 //     and then waits for in-flight blocking senders.
 //   - Observer callbacks never run with mu held, so an observer may call back into
 //     the topic.
-//   - history is recorded and replayed outside mu; see the history entries in
-//     docs/TECH-DEBT.md for the consequence.
+//   - history is recorded while mu is held for reading, in the same step that
+//     delivers (Publish) or chooses the recipients (PublishReliable), and is
+//     replayed while mu is held for writing. A subscriber therefore joins either
+//     before a message, and receives it live, or after it, and receives it from
+//     the replay: never both and never neither.
 type pubsubTopic struct {
 	mu            sync.RWMutex
 	subscriptions []*subscription
@@ -151,10 +154,10 @@ func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 
 	t.mu.RLock()
 	deliveries, drops := deliver(t.subscriptions, msg, sendNonBlocking)
+	t.record(msg)
 	t.mu.RUnlock()
 
 	t.notifyDrops(drops)
-	t.record(msg)
 	return PublishResult{Deliveries: deliveries, Drops: len(drops)}
 }
 
@@ -170,11 +173,11 @@ func (t *pubsubTopic) PublishReliable(msg ...any) int {
 
 	t.mu.RLock()
 	subs := t.subscriptions
+	t.record(msg)
 	t.mu.RUnlock()
 	deliveries, drops := deliver(subs, msg, sendWithTimeout)
 
 	t.notifyDrops(drops)
-	t.record(msg)
 	return deliveries
 }
 
@@ -195,32 +198,35 @@ func (t *pubsubTopic) SubscribeWithBuffer(size int) <-chan any {
 	return t.subscribe(size)
 }
 
-// subscribe creates a subscription channel with the given buffer size, pre-fills
-// it with a snapshot of the history, and then registers it. The channel is not
-// visible to publishers until it is registered, so replayed messages always
-// precede live ones. The snapshot is taken before registration; a message
-// published after that snapshot but before registration is neither replayed nor
-// delivered live (see the history entries in docs/TECH-DEBT.md).
+// subscribe creates a subscription channel with the given buffer size,
+// pre-fills it with the history, and registers it. Replay and registration
+// happen under one write lock, so no message can be published in between:
+// replayed messages always precede live ones, and every message reaches the
+// subscriber exactly once.
 func (t *pubsubTopic) subscribe(size int) chan any {
-	var replay []any
-	if t.history != nil {
-		replay = t.history.GetAll()
-	}
-
 	sub := newSubscription(size)
-	for _, m := range replay {
-		select {
-		case sub.ch <- m:
-		default:
-		}
-	}
 
 	t.mu.Lock()
+	t.replayInto(sub)
 	t.subscriptions = append(slices.Clip(t.subscriptions), sub)
 	t.mu.Unlock()
 
 	t.observer.OnSubscribe(t.name)
 	return sub.ch
+}
+
+// replayInto copies the history into sub's buffer, dropping what does not fit.
+// The caller must hold t.mu for writing.
+func (t *pubsubTopic) replayInto(sub *subscription) {
+	if t.history == nil {
+		return
+	}
+	for _, m := range t.history.GetAll() {
+		select {
+		case sub.ch <- m:
+		default:
+		}
+	}
 }
 
 // defaultBuffer is the buffer size used by Subscribe. With history it is sized to
