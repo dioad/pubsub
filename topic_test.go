@@ -138,52 +138,51 @@ func TestTopicWithHistory_SubscribeWithBuffer(t *testing.T) {
 	assert.Equal(t, 10, cap(ch))
 }
 
+// The variant NewTopic builds is visible through Subscribe: a topic without
+// history buffers one message, a topic with history buffers twice its capacity.
 func TestNewTopic_VariantSelection(t *testing.T) {
 	t.Parallel()
 
-	t.Run("no options gives a plain topic", func(t *testing.T) {
-		t.Parallel()
-		assert.IsType(t, &pubsubTopic{}, NewTopic())
-	})
+	tests := map[string]struct {
+		opts       []TopicOpt
+		wantBuffer int
+	}{
+		"no options has no history":                       {nil, 1},
+		"history size zero has no history":                {[]TopicOpt{WithHistory(0)}, 1},
+		"negative history sizes have no history":          {[]TopicOpt{WithHistory(-1), WithLockFreeHistory(-1)}, 1},
+		"history size one is the smallest with history":   {[]TopicOpt{WithHistory(1)}, 2},
+		"lock-free size one is the smallest with history": {[]TopicOpt{WithLockFreeHistory(1)}, 2},
+		"history": {[]TopicOpt{WithHistory(2)}, 4},
+		"lock-free size zero falls back to history": {[]TopicOpt{WithHistory(2), WithLockFreeHistory(0)}, 4},
+		// Documented on Topic: if both history options are given, lock-free wins.
+		"lock-free history wins over history": {[]TopicOpt{WithHistory(2), WithLockFreeHistory(3)}, 6},
+	}
 
-	t.Run("history size zero gives a plain topic", func(t *testing.T) {
-		t.Parallel()
-		assert.IsType(t, &pubsubTopic{}, NewTopic(WithHistory(0)))
-	})
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			assert.Equal(t, tc.wantBuffer, cap(NewTopic(tc.opts...).Subscribe()))
+		})
+	}
+}
 
-	t.Run("negative history size gives a plain topic", func(t *testing.T) {
-		t.Parallel()
-		assert.IsType(t, &pubsubTopic{}, NewTopic(WithHistory(-1), WithLockFreeHistory(-1)))
-	})
+func TestNewTopic_History_ReplaysMostRecentMessages(t *testing.T) {
+	t.Parallel()
 
-	t.Run("history size one is the smallest that enables history", func(t *testing.T) {
-		t.Parallel()
-		assert.IsType(t, &topicWithHistory{}, NewTopic(WithHistory(1)))
-		assert.IsType(t, &topicWithHistory{}, NewTopic(WithLockFreeHistory(1)))
-	})
+	for name, opt := range map[string]TopicOpt{
+		"history":           WithHistory(3),
+		"lock-free history": WithLockFreeHistory(3),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			topic := NewTopic(opt)
+			topic.Publish("a", "b", "c", "d", "e")
 
-	t.Run("history gives slice-backed history", func(t *testing.T) {
-		t.Parallel()
-		th, ok := NewTopic(WithHistory(2)).(*topicWithHistory)
-		require.True(t, ok)
-		assert.IsType(t, &sliceHistory{}, th.history)
-	})
+			ch := topic.Subscribe()
 
-	t.Run("lock-free size zero falls back to slice history", func(t *testing.T) {
-		t.Parallel()
-		th, ok := NewTopic(WithHistory(2), WithLockFreeHistory(0)).(*topicWithHistory)
-		require.True(t, ok)
-		assert.IsType(t, &sliceHistory{}, th.history)
-	})
-
-	// Documented on Topic: if both history options are given, lock-free wins.
-	t.Run("lock-free history wins over history", func(t *testing.T) {
-		t.Parallel()
-		th, ok := NewTopic(WithHistory(2), WithLockFreeHistory(3)).(*topicWithHistory)
-		require.True(t, ok)
-		assert.IsType(t, &ringBufferHistory{}, th.history)
-		assert.Equal(t, 3, th.history.Cap())
-	})
+			assert.Equal(t, []any{"c", "d", "e"}, readAllFromChannel(ch, 20*time.Millisecond))
+		})
+	}
 }
 
 func TestNewTopic_NilObserver(t *testing.T) {
