@@ -607,3 +607,28 @@ func TestPublishReliable_ReportsDropsToObserver(t *testing.T) {
 
 	assert.Equal(t, 1, obs.counts().Drops)
 }
+
+// PublishReliable sends to a snapshot of the subscriptions, so a subscription
+// removed while the publish is blocked on an earlier one is still in the
+// snapshot. Sending to it must fail cleanly instead of panicking or hanging.
+func TestPublishReliable_SnapshotContainsUnsubscribedSubscription(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	topic.SubscribeUnbuffered() // blocks the publish for the full timeout
+	removed := topic.SubscribeWithBuffer(1)
+
+	result := make(chan int, 1)
+	go func() { result <- topic.PublishReliable("a") }()
+	time.Sleep(20 * time.Millisecond) // the publish is now blocked on the first subscriber
+
+	topic.Unsubscribe(removed)
+
+	select {
+	case deliveries := <-result:
+		assert.Zero(t, deliveries)
+	case <-time.After(2 * time.Second):
+		t.Fatal("PublishReliable hung on an unsubscribed subscription")
+	}
+	assert.True(t, isClosed(removed))
+}
