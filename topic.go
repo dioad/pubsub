@@ -93,6 +93,22 @@ type PublishResult struct {
 	Drops int
 }
 
+// pubsubTopic is the Topic implementation. Its concurrency design in one place:
+//
+//   - mu guards the subscriptions slice. The slice is replaced, never modified in
+//     place, so a reader that copied the slice header under mu may keep iterating
+//     it after releasing mu.
+//   - Publish holds mu for reading while it delivers. Its sends never block, and
+//     because removing a subscription needs mu for writing, no subscription can be
+//     closed while Publish is sending to it.
+//   - PublishReliable copies the slice header under mu and sends without it, so a
+//     slow subscriber never blocks Subscribe or Unsubscribe. It is safe because a
+//     subscription is closed only through subscription.close, which first wakes
+//     and then waits for in-flight blocking senders.
+//   - Observer callbacks never run with mu held, so an observer may call back into
+//     the topic.
+//   - history is recorded and replayed outside mu; see the history entries in
+//     docs/TECH-DEBT.md for the consequence.
 type pubsubTopic struct {
 	mu            sync.RWMutex
 	subscriptions []*subscription
