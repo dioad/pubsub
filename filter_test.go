@@ -366,33 +366,30 @@ func TestApplyChan_TypeTransformation(t *testing.T) {
 
 func TestApplyChanWithMetrics_DroppedEvents(t *testing.T) {
 	t.Parallel()
-	// Create a small buffered input channel
-	input := make(chan int, 10)
+	input := make(chan int, 2) // the output buffer is the same size
+	output, metrics := ApplyChanWithMetrics(input, func(i int) (int, error) { return i, nil }, nil)
 
-	// Create output with very small buffer to force drops
-	metrics := &DropMetrics{}
-	output, _ := ApplyChanWithMetrics(input, func(i int) (int, error) {
-		return i * 2, nil
-	}, metrics)
-
-	// Send more messages than output buffer can hold without reading
-	for i := range 10 {
+	// With nobody reading, exactly two messages fit and the other four are dropped.
+	for i := range 6 {
 		input <- i
 	}
 	close(input)
 
-	// Wait a bit for goroutine to process
-	time.Sleep(50 * time.Millisecond)
+	require.NotNil(t, metrics, "metrics are created when the caller passes nil")
+	require.Eventually(t, func() bool { return metrics.GetDropped() == 4 }, hangTimeout, time.Millisecond)
+	assert.Equal(t, []int{0, 1}, readAllFromChannel(output, hangTimeout))
+	assert.Zero(t, metrics.GetFiltered())
+}
 
-	// Some messages should have been dropped
-	dropped := metrics.GetDropped()
-	if dropped == 0 {
-		t.Log("No drops occurred - buffer was large enough (this is okay)")
-	}
+func TestApplyChanWithMetrics_UsesTheMetricsItIsGiven(t *testing.T) {
+	t.Parallel()
+	given := &DropMetrics{}
+	input := make(chan int)
+	close(input)
 
-	// Drain output to avoid goroutine leak
-	for range output {
-	}
+	_, returned := ApplyChanWithMetrics(input, func(i int) (int, error) { return i, nil }, given)
+
+	assert.Same(t, given, returned)
 }
 
 func TestApplyChanWithMetrics_FilteredEvents(t *testing.T) {
@@ -443,4 +440,93 @@ func TestDropMetrics_Concurrent(t *testing.T) {
 
 	assert.Equal(t, uint64(10000), metrics.GetDropped())
 	assert.Equal(t, uint64(10000), metrics.GetFiltered())
+}
+
+func TestFilterChan_DropsMessagesTheFilterRejects(t *testing.T) {
+	t.Parallel()
+	input := make(chan any, 6)
+	for _, v := range []int{1, 2, 3, 4, 5} {
+		input <- v
+	}
+	input <- "not an int"
+	close(input)
+
+	got := readAllFromChannel(FilterChan(input, func(i int) bool { return i%2 == 1 }), hangTimeout)
+
+	assert.Equal(t, []int{1, 3, 5}, got)
+}
+
+func TestMerge_Capacity(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		inputs []int // capacity of each input channel
+		want   int
+	}{
+		"no inputs":                    {nil, 0},
+		"one unbuffered counts as one": {[]int{0}, 1},
+		"buffered capacities add up":   {[]int{3, 2}, 5},
+		"unbuffered adds one each":     {[]int{0, 0, 0}, 3},
+		"mixed":                        {[]int{3, 0, 2}, 6},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			inputs := make([]<-chan any, len(tc.inputs))
+			for i, size := range tc.inputs {
+				inputs[i] = make(chan any, size)
+			}
+
+			assert.Equal(t, tc.want, cap(Merge[any](inputs...)))
+		})
+	}
+}
+
+func TestMerge_NoInputsClosesImmediately(t *testing.T) {
+	t.Parallel()
+
+	_, open := <-Merge[any]()
+
+	assert.False(t, open)
+}
+
+// A closed input is dropped from the merge; the others keep flowing, and the
+// output closes only when every input has closed.
+func TestMerge_OneClosedInputDoesNotStopTheOthers(t *testing.T) {
+	t.Parallel()
+	first := make(chan any)
+	second := make(chan any)
+	merged := Merge[string](first, second)
+
+	close(first)
+	second <- "still flowing"
+
+	assert.Equal(t, []string{"still flowing"}, receiveN(t, merged, 1))
+
+	close(second)
+	_, open := <-merged
+	assert.False(t, open)
+}
+
+func TestMerge_DropsWhenTheOutputIsFull(t *testing.T) {
+	t.Parallel()
+	input := make(chan any)
+	idle := make(chan any, 4)
+	merged := Merge[int](input, idle) // capacity 1 + 4 = 5, and nobody reads yet
+
+	// A send on an unbuffered channel completes only when the merge goroutine
+	// receives it, which it does after finishing the previous message. So when
+	// the final send returns, messages 0 to 7 are all handled: five fit and
+	// three were dropped. The final message is a string, which Merge skips
+	// whether or not there is room, so nothing is in flight that a reader could
+	// make room for.
+	for i := range 8 {
+		input <- i
+	}
+	input <- "sentinel"
+	close(input)
+	close(idle)
+
+	assert.Equal(t, []int{0, 1, 2, 3, 4}, readAllFromChannel(merged, hangTimeout))
 }
