@@ -439,31 +439,95 @@ func TestObserverCallbacks_MayReenterTopic(t *testing.T) {
 	}
 }
 
-// QUIRK: PublishReliable keeps the topic read lock for the whole blocking send,
-// so Subscribe/Unsubscribe (which need the write lock) wait for the timeout.
-func TestCharacterize_PublishReliable_TimeoutAndLockHold(t *testing.T) {
+func TestCharacterize_PublishReliable_TimesOutOnUnreadSubscriber(t *testing.T) {
 	t.Parallel()
 
-	topic := newTopic(NoopObserver{}, "t")
+	topic := NewTopic()
 	topic.SubscribeUnbuffered() // never read
 
-	done := make(chan int)
 	start := time.Now()
-	go func() { done <- topic.PublishReliable("a") }()
-
-	time.Sleep(20 * time.Millisecond)
-	acquired := topic.mu.TryLock()
-	if acquired {
-		topic.mu.Unlock()
-	}
-	assert.False(t, acquired, "topic lock is held while PublishReliable blocks")
-
-	deliveries := <-done
+	deliveries := topic.PublishReliable("a")
 	elapsed := time.Since(start)
 
 	assert.Zero(t, deliveries)
 	assert.GreaterOrEqual(t, elapsed, 100*time.Millisecond, "send waits the full 100ms timeout")
 	assert.Less(t, elapsed, 2*time.Second)
+}
+
+// publishReliableInBackground starts a PublishReliable that blocks on an unread
+// subscriber and returns that subscriber's channel and a channel that yields
+// the delivery count when the publish ends.
+func publishReliableInBackground(topic Topic) (<-chan any, <-chan int) {
+	blocked := topic.SubscribeUnbuffered()
+	done := make(chan int, 1)
+	go func() { done <- topic.PublishReliable("a") }()
+	time.Sleep(20 * time.Millisecond) // let the publisher block on the subscriber
+	return blocked, done
+}
+
+// A blocked PublishReliable must not hold up Subscribe, Unsubscribe or Publish.
+func TestPublishReliable_DoesNotBlockTopicOperations(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	_, result := publishReliableInBackground(topic)
+
+	ops := make(chan struct{})
+	go func() {
+		defer close(ops)
+		other := topic.Subscribe()
+		topic.Publish("b")
+		topic.Unsubscribe(other)
+	}()
+
+	select {
+	case <-ops:
+	case <-result:
+		t.Fatal("PublishReliable returned before the other operations; the test did not overlap them")
+	case <-time.After(80 * time.Millisecond):
+		t.Fatal("Subscribe, Publish or Unsubscribe blocked behind PublishReliable")
+	}
+	assert.Zero(t, <-result)
+}
+
+// Unsubscribing the subscriber a PublishReliable is waiting on wakes it at once.
+func TestPublishReliable_UnsubscribeWakesBlockedSend(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	start := time.Now()
+	blocked, result := publishReliableInBackground(topic)
+
+	topic.Unsubscribe(blocked)
+
+	assert.Zero(t, <-result)
+	assert.Less(t, time.Since(start), 90*time.Millisecond, "send should not wait out the timeout")
+	assert.True(t, isClosed(blocked))
+}
+
+// Closing a topic while publishers are active must not panic with a send on a
+// closed channel.
+func TestPublish_ConcurrentWithUnsubscribeAndClose(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				topic.Publish("x")
+				topic.PublishReliable("y")
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 200 {
+			topic.Unsubscribe(topic.SubscribeWithBuffer(1))
+		}
+		topic.Close()
+	})
+
+	assert.NotPanics(t, wg.Wait)
 }
 
 // QUIRK: history is recorded after the message is published, so while observers

@@ -2,6 +2,7 @@ package pubsub
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
 )
@@ -149,6 +150,10 @@ func deliver(subs []*subscription, msg []any, send sendFunc) (int, []any) {
 
 // Publish publishes a message to the topic.
 // Uses a non-blocking send to prevent deadlocks if a subscriber is not reading.
+//
+// The topic read lock is held for the whole delivery. That is cheap because the
+// sends never block, and it guarantees no subscription is closed mid-send:
+// removing a subscription needs the write lock.
 func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 	t.notifyPublish(msg)
 
@@ -163,12 +168,17 @@ func (t *pubsubTopic) Publish(msg ...any) PublishResult {
 // PublishReliable publishes a message to the topic using blocking sends with timeout.
 // This ensures messages are delivered even to unbuffered channels, but may block briefly.
 // Returns the number of subscribers that successfully received the message.
+//
+// It sends to a snapshot of the subscriptions without holding the topic lock,
+// so a slow subscriber never blocks Subscribe or Unsubscribe. Subscriptions are
+// replaced rather than modified in place, which makes the snapshot safe to read.
 func (t *pubsubTopic) PublishReliable(msg ...any) int {
 	t.notifyPublish(msg)
 
 	t.mu.RLock()
-	deliveries, drops := deliver(t.subscriptions, msg, sendWithTimeout)
+	subs := t.subscriptions
 	t.mu.RUnlock()
+	deliveries, drops := deliver(subs, msg, sendWithTimeout)
 
 	t.notifyDrops(drops)
 	return deliveries
@@ -193,20 +203,20 @@ func (t *pubsubTopic) subscribeWithBuffer(size int) chan any {
 // prevents a race where a publish between subscribe and history-replay would deliver
 // the same message twice (once live, once from history).
 func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
-	ch := make(chan any, size)
+	sub := newSubscription(size)
 	for _, m := range history {
 		select {
-		case ch <- m:
+		case sub.ch <- m:
 		default:
 		}
 	}
 
 	t.mu.Lock()
-	t.subscriptions = append(t.subscriptions, &subscription{ch: ch})
+	t.subscriptions = append(slices.Clip(t.subscriptions), sub)
 	t.mu.Unlock()
 
 	t.observer.OnSubscribe(t.name)
-	return ch
+	return sub.ch
 }
 
 // SubscribeFunc subscribes to the topic and calls the provided function for each message.
@@ -237,20 +247,28 @@ func (t *pubsubTopic) Unsubscribe(ch <-chan any) {
 	t.observer.OnUnsubscribe(t.name)
 }
 
-// removeAndClose removes ch from the subscriptions and closes it while holding
-// the lock, reporting whether ch was subscribed.
+// removeAndClose removes ch from the subscriptions and closes it, reporting
+// whether ch was subscribed. The channel is closed after the topic lock is
+// released so that waiting for in-flight senders never blocks the topic.
 func (t *pubsubTopic) removeAndClose(ch <-chan any) bool {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
+	var removed *subscription
 	for i, sub := range t.subscriptions {
 		if ch == sub.ch {
-			t.subscriptions = append(t.subscriptions[:i], t.subscriptions[i+1:]...)
-			close(sub.ch)
-			return true
+			removed = sub
+			remaining := make([]*subscription, 0, len(t.subscriptions)-1)
+			remaining = append(remaining, t.subscriptions[:i]...)
+			t.subscriptions = append(remaining, t.subscriptions[i+1:]...)
+			break
 		}
 	}
-	return false
+	t.mu.Unlock()
+
+	if removed == nil {
+		return false
+	}
+	removed.close()
+	return true
 }
 
 // Shutdown closes all subscriptions with context for timeout support.
@@ -265,21 +283,23 @@ func (t *pubsubTopic) Shutdown(ctx context.Context) {
 // keeps the rest registered, and returns how many it closed.
 func (t *pubsubTopic) closeSubscriptions(ctx context.Context) int {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-
-	closed := 0
-	remaining := t.subscriptions[:0]
+	var closing []*subscription
+	remaining := make([]*subscription, 0, len(t.subscriptions))
 	for _, sub := range t.subscriptions {
 		select {
 		case <-ctx.Done():
 			remaining = append(remaining, sub)
 		default:
-			close(sub.ch)
-			closed++
+			closing = append(closing, sub)
 		}
 	}
 	t.subscriptions = remaining
-	return closed
+	t.mu.Unlock()
+
+	for _, sub := range closing {
+		sub.close()
+	}
+	return len(closing)
 }
 
 // Close shuts down the topic and closes all subscription channels.
