@@ -13,7 +13,7 @@
 | Phase | Skill | Status | Artifact | Date |
 |---|---|---|---|---|
 | 1 | working-with-legacy-code | done | TESTING.md + TECH-DEBT.md | 2026-12-18 |
-| 2 | refactoring-patterns | pending | TECH-DEBT.md | |
+| 2 | refactoring-patterns | done | TECH-DEBT.md | 2026-12-18 |
 | 3 | clean-code | pending | TECH-DEBT.md | |
 | 4 | software-design-philosophy | pending | TECH-DEBT.md | |
 | 5 | clean-architecture | deferred: small library; revisit if boundaries become a bottleneck | ARCHITECTURE.md | 2026-12-18 |
@@ -31,8 +31,13 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 1 | Use mutation efficacy (gomutants), not line coverage, as the pinning metric | Topic family had 98.3% coverage but 81.8% efficacy; now 97.9% after `topic_characterization_test.go` |
 | 2026-12-18 | 1 | Two mutants accepted as unobservable: 100ms vs 101ms `PublishReliable` timeout, and `break` vs `continue` in `Unsubscribe` | No test can distinguish them |
 
+| 2026-12-18 | 2 | Scope: topic family only (`topic.go`, `history.go`, `subscription.go`); smells needing `pubsub.go` deferred | Phase 1 gate: `pubsub.go` is not in the Safety Net Map |
+| 2026-12-18 | 2 | User asked for both P1 ledger items to be fixed, each as its own behavior commit with the pinning test updated in the same commit | Structure and behavior never share a commit; pinned tests are replaced, not deleted, when the behavior they pinned is fixed |
+| 2026-12-18 | 2 | `Publish` keeps the topic read lock; only `PublishReliable` uses a snapshot plus per-subscription lock | Per-subscription locking on the hot path cost 15-33% in benchmarks; the split restored the previous numbers |
+
 ## Next Actions
-- [ ] Commit Phase 1 as two single-purpose commits: the test file, then `docs/` (on user request; stage by explicit path, no push)
-- [ ] Phase 2: pick smells in `topic.go`/`history.go` (user to confirm scope)
+- [ ] Phase 3 (clean-code) on the topic family when the user is ready
 - [ ] Characterization backlog: `pubsub.go`, `internal/topicstore`, `filter.go`, `otelpubsub` (see TESTING.md)
-- [ ] Ledger P1 items (observer re-entrancy deadlock, `PublishReliable` lock hold) need a behavior-change decision for a public library; not part of the refactoring phases
+- [ ] Ledger P1: committed `go.mod`/`go.sum` cannot build tests from a clean checkout (owner's uncommitted change fixes it)
+- [ ] Ledger P2: history replay atomicity and recording order; two flaky tests
+- [ ] Release note for the two behavior fixes: observer callbacks now run outside the topic lock; `PublishReliable` no longer blocks `Subscribe`/`Unsubscribe`
