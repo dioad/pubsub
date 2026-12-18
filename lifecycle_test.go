@@ -122,3 +122,71 @@ func TestAddFeeder_ContextCancel(t *testing.T) {
 		// Success: no message received
 	}
 }
+
+func TestTopic_Shutdown(t *testing.T) {
+	t.Parallel()
+
+	t.Run("live context closes every subscription and fires OnUnsubscribe for each", func(t *testing.T) {
+		t.Parallel()
+		obs := &recordingObserver{}
+		topic := NewTopic(WithTopicObserver(obs))
+		a, b := topic.Subscribe(), topic.Subscribe()
+
+		topic.Shutdown(context.Background())
+
+		assert.True(t, isClosed(a))
+		assert.True(t, isClosed(b))
+		assert.Equal(t, 2, obs.counts().Unsubscribes)
+	})
+
+	// QUIRK: an already-cancelled context makes Shutdown a no-op; subscriptions
+	// stay registered and open, and no OnUnsubscribe fires. A later Close works.
+	t.Run("cancelled context leaves subscriptions registered", func(t *testing.T) {
+		t.Parallel()
+		obs := &recordingObserver{}
+		topic := NewTopic(WithTopicObserver(obs))
+		ch := topic.SubscribeWithBuffer(1)
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		topic.Shutdown(ctx)
+
+		assert.False(t, isClosed(ch))
+		assert.Zero(t, obs.counts().Unsubscribes)
+		assert.Equal(t, 1, topic.Publish("still delivered").Deliveries)
+		assert.Equal(t, "still delivered", <-ch)
+
+		topic.Close()
+		assert.True(t, isClosed(ch))
+	})
+
+	t.Run("history topic Close delegates to the inner topic", func(t *testing.T) {
+		t.Parallel()
+		topic := NewTopic(WithHistory(2))
+		ch := topic.Subscribe()
+
+		topic.Close()
+
+		assert.True(t, isClosed(ch))
+	})
+
+	t.Run("history topic Shutdown delegates to the inner topic", func(t *testing.T) {
+		t.Parallel()
+		topic := NewTopic(WithLockFreeHistory(2))
+		ch := topic.Subscribe()
+
+		topic.Shutdown(context.Background())
+
+		assert.True(t, isClosed(ch))
+	})
+
+	t.Run("double close does not panic", func(t *testing.T) {
+		t.Parallel()
+		topic := NewTopic(WithHistory(2))
+		topic.Subscribe()
+		assert.NotPanics(t, func() {
+			topic.Close()
+			topic.Close()
+		})
+	})
+}

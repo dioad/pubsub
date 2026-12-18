@@ -1,10 +1,12 @@
 package pubsub
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestTopic_Publish(t *testing.T) {
@@ -134,4 +136,295 @@ func TestTopicWithHistory_SubscribeWithBuffer(t *testing.T) {
 
 	assert.Equal(t, expected, received)
 	assert.Equal(t, 10, cap(ch))
+}
+
+func TestNewTopic_VariantSelection(t *testing.T) {
+	t.Parallel()
+
+	t.Run("no options gives a plain topic", func(t *testing.T) {
+		t.Parallel()
+		assert.IsType(t, &pubsubTopic{}, NewTopic())
+	})
+
+	t.Run("history size zero gives a plain topic", func(t *testing.T) {
+		t.Parallel()
+		assert.IsType(t, &pubsubTopic{}, NewTopic(WithHistory(0)))
+	})
+
+	t.Run("negative history size gives a plain topic", func(t *testing.T) {
+		t.Parallel()
+		assert.IsType(t, &pubsubTopic{}, NewTopic(WithHistory(-1), WithLockFreeHistory(-1)))
+	})
+
+	t.Run("history size one is the smallest that enables history", func(t *testing.T) {
+		t.Parallel()
+		assert.IsType(t, &topicWithHistory{}, NewTopic(WithHistory(1)))
+		assert.IsType(t, &topicWithHistory{}, NewTopic(WithLockFreeHistory(1)))
+	})
+
+	t.Run("history gives slice-backed history", func(t *testing.T) {
+		t.Parallel()
+		th, ok := NewTopic(WithHistory(2)).(*topicWithHistory)
+		require.True(t, ok)
+		assert.IsType(t, &sliceHistory{}, th.history)
+	})
+
+	t.Run("lock-free size zero falls back to slice history", func(t *testing.T) {
+		t.Parallel()
+		th, ok := NewTopic(WithHistory(2), WithLockFreeHistory(0)).(*topicWithHistory)
+		require.True(t, ok)
+		assert.IsType(t, &sliceHistory{}, th.history)
+	})
+
+	// QUIRK: WithLockFreeHistory silently wins over WithHistory.
+	t.Run("lock-free history wins over history", func(t *testing.T) {
+		t.Parallel()
+		th, ok := NewTopic(WithHistory(2), WithLockFreeHistory(3)).(*topicWithHistory)
+		require.True(t, ok)
+		assert.IsType(t, &ringBufferHistory{}, th.history)
+		assert.Equal(t, 3, th.history.Cap())
+	})
+}
+
+func TestNewTopic_NilObserver(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic(WithTopicObserver(nil))
+	ch := topic.Subscribe()
+
+	assert.NotPanics(t, func() {
+		res := topic.Publish("a")
+		assert.Equal(t, 1, res.Deliveries)
+	})
+	assert.Equal(t, "a", <-ch)
+	assert.NotPanics(t, topic.Close)
+}
+
+func TestTopic_Subscribe_BufferSizes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plain Subscribe has buffer 1 and drops the second message", func(t *testing.T) {
+		t.Parallel()
+		topic := NewTopic()
+		ch := topic.Subscribe()
+		assert.Equal(t, 1, cap(ch))
+
+		res := topic.Publish("a", "b")
+		assert.Equal(t, PublishResult{Deliveries: 1, Drops: 1}, res)
+		assert.Equal(t, "a", <-ch)
+	})
+
+	t.Run("SubscribeUnbuffered has no buffer", func(t *testing.T) {
+		t.Parallel()
+		ch := NewTopic().SubscribeUnbuffered()
+		assert.Equal(t, 0, cap(ch))
+	})
+
+	t.Run("history Subscribe buffer is twice the history capacity", func(t *testing.T) {
+		t.Parallel()
+		for name, topic := range map[string]Topic{
+			"slice":     NewTopic(WithHistory(3)),
+			"lock-free": NewTopic(WithLockFreeHistory(3)),
+		} {
+			assert.Equal(t, 6, cap(topic.Subscribe()), name)
+		}
+	})
+
+	t.Run("history SubscribeUnbuffered is non-nil with no buffer", func(t *testing.T) {
+		t.Parallel()
+		ch := NewTopic(WithHistory(3)).SubscribeUnbuffered()
+		require.NotNil(t, ch)
+		assert.Equal(t, 0, cap(ch))
+	})
+
+	t.Run("history SubscribeWithBuffer honours the requested size", func(t *testing.T) {
+		t.Parallel()
+		ch := NewTopic(WithHistory(3)).SubscribeWithBuffer(5)
+		assert.Equal(t, 5, cap(ch))
+	})
+}
+
+func TestTopic_SubscribeFunc_ReturnsUnsubscribableChannel(t *testing.T) {
+	t.Parallel()
+
+	for name, topic := range map[string]Topic{
+		"plain":   NewTopic(),
+		"history": NewTopic(WithHistory(2)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			got := make(chan any, 1)
+			ch := topic.SubscribeFunc(func(msg any) { got <- msg })
+			require.NotNil(t, ch)
+
+			topic.Publish("x")
+			assert.Equal(t, "x", <-got)
+
+			topic.Unsubscribe(ch)
+			assert.True(t, isClosed(ch))
+		})
+	}
+}
+
+func TestTopic_Publish_PreservesMessageOrder(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	ch := topic.SubscribeWithBuffer(3)
+
+	res := topic.Publish("a", "b", "c")
+
+	assert.Equal(t, PublishResult{Deliveries: 3}, res)
+	assert.Equal(t, []any{"a", "b", "c"}, []any{<-ch, <-ch, <-ch})
+}
+
+func TestTopic_ObserverCallbacks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("plain topic counts subscribe, publish, drop and unsubscribe", func(t *testing.T) {
+		t.Parallel()
+		obs := &recordingObserver{}
+		topic := NewTopic(WithTopicObserver(obs))
+
+		ch := topic.Subscribe()
+		topic.Publish("a", "b") // second message is dropped (buffer 1)
+		topic.Unsubscribe(ch)
+
+		assert.Equal(t, observerCounts{Publishes: 2, Drops: 1, Subscribes: 1, Unsubscribes: 1}, obs.counts())
+	})
+
+	t.Run("history subscription fires OnSubscribe exactly once", func(t *testing.T) {
+		t.Parallel()
+		obs := &recordingObserver{}
+		topic := NewTopic(WithTopicObserver(obs), WithHistory(2))
+
+		topic.Subscribe()
+
+		assert.Equal(t, 1, obs.counts().Subscribes)
+	})
+}
+
+// Observer callbacks run after the topic lock is released, so an observer can
+// re-enter the topic from any callback without deadlocking.
+func TestTopic_ObserverCallbacks_RunOutsideTopicLock(t *testing.T) {
+	t.Parallel()
+
+	obs := &recordingObserver{}
+	topic := newTopic(obs, "t")
+
+	lockHeld := func() bool {
+		if topic.mu.TryLock() {
+			topic.mu.Unlock()
+			return false
+		}
+		return true
+	}
+
+	var heldDuringPublish, heldDuringDrop, heldDuringSubscribe, heldDuringUnsubscribe bool
+	obs.onPublishHook = func() { heldDuringPublish = lockHeld() }
+	obs.onDropHook = func() { heldDuringDrop = lockHeld() }
+	obs.onSubscribeHook = func() { heldDuringSubscribe = lockHeld() }
+	obs.onUnsubscribeHook = func() { heldDuringUnsubscribe = lockHeld() }
+
+	ch := topic.SubscribeWithBuffer(0)
+	topic.Publish("a")
+	topic.Unsubscribe(ch)
+	topic.SubscribeWithBuffer(0)
+	topic.Close()
+
+	assert.False(t, heldDuringPublish, "OnPublish")
+	assert.False(t, heldDuringDrop, "OnDrop")
+	assert.False(t, heldDuringSubscribe, "OnSubscribe")
+	assert.False(t, heldDuringUnsubscribe, "OnUnsubscribe")
+}
+
+func TestTopic_ObserverCallbacks_MayReenterTopic(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]func(topic Topic, obs *recordingObserver){
+		"OnPublish subscribes": func(topic Topic, obs *recordingObserver) {
+			obs.onPublishHook = func() { topic.SubscribeWithBuffer(1) }
+			topic.Publish("a")
+		},
+		"OnSubscribe unsubscribes": func(topic Topic, obs *recordingObserver) {
+			var ch <-chan any
+			obs.onSubscribeHook = func() {
+				if ch != nil {
+					topic.Unsubscribe(ch)
+				}
+			}
+			ch = topic.Subscribe()
+			topic.Subscribe()
+		},
+		"OnUnsubscribe subscribes": func(topic Topic, obs *recordingObserver) {
+			obs.onUnsubscribeHook = func() { topic.SubscribeWithBuffer(1) }
+			topic.Unsubscribe(topic.Subscribe())
+		},
+		"OnUnsubscribe publishes during shutdown": func(topic Topic, obs *recordingObserver) {
+			obs.onUnsubscribeHook = func() { topic.Publish("x") }
+			topic.Subscribe()
+			topic.Close()
+		},
+	}
+
+	for name, run := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obs := &recordingObserver{}
+			topic := NewTopic(WithTopicObserver(obs))
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				run(topic, obs)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(hangTimeout):
+				t.Fatal("observer callback deadlocked on the topic lock")
+			}
+		})
+	}
+}
+
+// Closing a topic while publishers are active must not panic with a send on a
+// closed channel.
+func TestTopic_Publish_ConcurrentWithUnsubscribeAndClose(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 200 {
+				topic.Publish("x")
+				topic.PublishReliable("y")
+			}
+		})
+	}
+	wg.Go(func() {
+		for range 200 {
+			topic.Unsubscribe(topic.SubscribeWithBuffer(1))
+		}
+		topic.Close()
+	})
+
+	assert.NotPanics(t, wg.Wait)
+}
+
+func TestTopic_Unsubscribe_KeepsRemainingSubscriptionsInOrder(t *testing.T) {
+	t.Parallel()
+
+	topic := NewTopic()
+	first := topic.SubscribeWithBuffer(1)
+	middle := topic.SubscribeWithBuffer(1)
+	last := topic.SubscribeWithBuffer(1)
+
+	topic.Unsubscribe(middle)
+
+	assert.True(t, isClosed(middle))
+	assert.Equal(t, PublishResult{Deliveries: 2}, topic.Publish("a"))
+	assert.Equal(t, "a", <-first)
+	assert.Equal(t, "a", <-last)
 }
