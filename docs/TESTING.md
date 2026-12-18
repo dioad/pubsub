@@ -13,7 +13,7 @@
 NewTopic(opts) -+- lockFreeSize>0 -> topicWithHistory{ringBufferHistory}  (wins over WithHistory)
                 +- historySize>0  -> topicWithHistory{sliceHistory}
                 +- otherwise      -> pubsubTopic
-topicWithHistory --delegates--> pubsubTopic --> subscriptions []chan, observer
+topicWithHistory --delegates--> pubsubTopic --> subscriptions []*subscription, observer
 ```
 1. `deliver`, via `Publish` and `PublishReliable`: delivery counts, drops, observer order. (Was `publishWithSendFunc` before `cd8195c`.)
 2. `subscribeWithHistory`: every history-enabled subscription (replay order, buffer size).
@@ -24,7 +24,7 @@ No seams needed: the `Observer` interface senses every effect and the unexported
 ## Safety Net Map
 | Module | Pinned behaviors | Test files | Gaps |
 |---|---|---|---|
-| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts and lock scope; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout and lock hold; history recorded after publish; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `sharded_test.go`, `topic_characterization_test.go` | Mutation efficacy 93.3% on the post-fix code (including `subscription.go`) before the last two tests were added. Remaining survivors are equivalent or unobservable: 100ms vs 101ms timeout, capacity arithmetic and `break` vs `continue` in `removeAndClose`, and an unlock whose removal only matters in an unreproducible interleaving |
+| `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and history delegation; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded after publish; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `sharded_test.go`, `topic_characterization_test.go` | Mutation efficacy 93.3% on the post-fix code including `subscription.go`, measured before the removal-order and `PublishReliable` observer tests were added; those kill two of the eight survivors. Remaining survivors are equivalent or unobservable: 100ms vs 101ms timeout, capacity arithmetic and `break` vs `continue` in `removeAndClose`, and an unlock whose removal only matters in an unreproducible interleaving |
 | `pubsub.go` | Not yet reviewed for pinning | `pubsub_test.go`, `sharded_test.go` | Observer no-op methods 0%; `Feed` 0% in coverage |
 | `filter.go` | Not yet reviewed | `filter_test.go` | Not yet reviewed |
 | `internal/topicstore` | Not yet reviewed | `store_test.go` | Coverage 82.6% |

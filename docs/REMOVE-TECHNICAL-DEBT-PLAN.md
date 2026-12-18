@@ -30,7 +30,6 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 1 | Bugs found while characterizing are pinned and ledgered, never silently fixed | Public library; callers may depend on quirks |
 | 2026-12-18 | 1 | Use mutation efficacy (gomutants), not line coverage, as the pinning metric | Topic family had 98.3% coverage but 81.8% efficacy; now 97.9% after `topic_characterization_test.go` |
 | 2026-12-18 | 1 | Two mutants accepted as unobservable: 100ms vs 101ms `PublishReliable` timeout, and `break` vs `continue` in `Unsubscribe` | No test can distinguish them |
-
 | 2026-12-18 | 2 | Scope: topic family only (`topic.go`, `history.go`, `subscription.go`); smells needing `pubsub.go` deferred | Phase 1 gate: `pubsub.go` is not in the Safety Net Map |
 | 2026-12-18 | 2 | User asked for both P1 ledger items to be fixed, each as its own behavior commit with the pinning test updated in the same commit | Structure and behavior never share a commit; pinned tests are replaced, not deleted, when the behavior they pinned is fixed |
 | 2026-12-18 | 2 | `Publish` keeps the topic read lock; only `PublishReliable` uses a snapshot plus per-subscription lock | Per-subscription locking on the hot path cost 15-33% in benchmarks; the split restored the previous numbers |
