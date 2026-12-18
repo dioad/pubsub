@@ -99,14 +99,10 @@ type PublishResult struct {
 
 type pubsubTopic struct {
 	mu            sync.RWMutex
-	subscriptions []chan any
+	subscriptions []*subscription
 	observer      Observer
 	name          string
 }
-
-// sendFunc is a function type for sending a message to a channel.
-// Returns true if the message was sent successfully.
-type sendFunc func(ch chan any, m any) bool
 
 const (
 	// reliableSendTimeout bounds how long PublishReliable waits on each subscriber.
@@ -115,28 +111,6 @@ const (
 	// defaultSubscriberBuffer is the buffer size used by Subscribe on a topic without history.
 	defaultSubscriberBuffer = 1
 )
-
-// sendNonBlocking delivers m to ch if there is room and reports whether it did.
-func sendNonBlocking(ch chan any, m any) bool {
-	select {
-	case ch <- m:
-		return true
-	default:
-		return false
-	}
-}
-
-// sendWithTimeout delivers m to ch, waiting up to reliableSendTimeout, and reports whether it did.
-func sendWithTimeout(ch chan any, m any) bool {
-	timer := time.NewTimer(reliableSendTimeout)
-	defer timer.Stop()
-	select {
-	case ch <- m:
-		return true
-	case <-timer.C:
-		return false
-	}
-}
 
 // notifyPublish tells the observer about each message. It must be called
 // without the topic lock held so an observer may safely subscribe or
@@ -158,12 +132,12 @@ func (t *pubsubTopic) notifyDrops(drops []any) {
 // deliver sends every message to every subscription using send and returns the
 // number of successful deliveries and the messages that could not be delivered
 // (one entry per failed delivery).
-func deliver(subs []chan any, msg []any, send sendFunc) (int, []any) {
+func deliver(subs []*subscription, msg []any, send sendFunc) (int, []any) {
 	successCount := 0
 	var drops []any
 	for _, m := range msg {
-		for _, ch := range subs {
-			if send(ch, m) {
+		for _, sub := range subs {
+			if send(sub, m) {
 				successCount++
 			} else {
 				drops = append(drops, m)
@@ -228,7 +202,7 @@ func (t *pubsubTopic) subscribeWithHistory(size int, history []any) chan any {
 	}
 
 	t.mu.Lock()
-	t.subscriptions = append(t.subscriptions, ch)
+	t.subscriptions = append(t.subscriptions, &subscription{ch: ch})
 	t.mu.Unlock()
 
 	t.observer.OnSubscribe(t.name)
@@ -270,9 +244,9 @@ func (t *pubsubTopic) removeAndClose(ch <-chan any) bool {
 	defer t.mu.Unlock()
 
 	for i, sub := range t.subscriptions {
-		if ch == sub {
+		if ch == sub.ch {
 			t.subscriptions = append(t.subscriptions[:i], t.subscriptions[i+1:]...)
-			close(sub)
+			close(sub.ch)
 			return true
 		}
 	}
@@ -300,7 +274,7 @@ func (t *pubsubTopic) closeSubscriptions(ctx context.Context) int {
 		case <-ctx.Done():
 			remaining = append(remaining, sub)
 		default:
-			close(sub)
+			close(sub.ch)
 			closed++
 		}
 	}
@@ -318,7 +292,7 @@ func newTopic(o Observer, name string) *pubsubTopic {
 		o = NoopObserver{}
 	}
 	return &pubsubTopic{
-		subscriptions: make([]chan any, 0),
+		subscriptions: make([]*subscription, 0),
 		observer:      o,
 		name:          name,
 	}
