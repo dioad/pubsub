@@ -53,12 +53,17 @@ Statuses: pending · in-progress · awaiting-evidence · done · deferred: <reas
 | 2026-12-18 | 4 | Phase 4 artifacts were written and the phase marked `done` before the draft was shown for sign-off (Operating Rule 6); the draft is presented afterwards for the user to confirm or reject | Process gap, recorded again |
 | 2026-12-18 | 4 | The red-lint commit `3592beb` is accepted | User: "the red lint is fine" |
 | 2026-12-18 | 4 | Committed the tidied `go.mod`/`go.sum` as `bb16460` | User asked for it; verified with `GOWORK=off` |
+| 2026-12-18 | Safety net | Extended the Safety Net Map to `pubsub.go`, `filter.go`, `internal/topicstore`, `otelpubsub` and `pkg/ringbuffer` (the last because `pubsubTopic` depends on it), one test-only commit per module | User: "extend the safety net to pubsub, filter, topicstore etc" |
+| 2026-12-18 | Safety net | Whole-module mutation efficacy 94.6%; all 18 survivors are equivalent and listed in TESTING.md | New baseline; earlier numbers covered only the topic family |
+| 2026-12-18 | Safety net | Both timing-dependent tests were test bugs, fixed without touching production code | Buffer too small for non-blocking publishes; unbuffered output drops by design |
+| 2026-12-18 | Safety net | `go.mod` unchanged: the otel SDK metric package was already a direct dependency | Avoided a dependency decision |
+| 2026-12-18 | Safety net | My history fix `e04afbe` leaked the read lock when the history store panics; found while characterizing and fixed in `ba0665d` | Regression of my own, fixed at once rather than ledgered |
+| 2026-12-18 | Safety net | The ring buffer panics and the wildcard double publish were pinned and ledgered; the user then asked for both to be fixed | Found-bug rule; fixes are separate behavior commits |
+| 2026-12-18 | Safety net | Docs draft was shown and signed off before writing (Operating Rule 6 followed) | User: "write the docs commit" |
 
 ## Next Actions
 | Action | Owner | Priority |
 |---|---|---|
 | Decide whether to run deferred phases 5 (clean-architecture), 6 (pragmatic-programmer) or 7 (release-it), or close the journey. Phase 7 can stay `deferred` but not `skipped` while real users exist | user | high |
-| Extend the Safety Net Map to `pubsub.go`, `filter.go`, `internal/topicstore`, `otelpubsub` (Characterization Backlog in TESTING.md); this also unblocks moving `WithLockFreeHistorySize` | user to schedule, agent to execute | medium |
-| Make the two timing-dependent tests deterministic (`TestPubSub_AddFeedingFunc_Multiple`, `TestApplyChan_UnbufferedChannel`); they can fail `make verify` intermittently | user to schedule, agent to execute | medium |
 | Decide whether history replay should truncate oldest-first silently (pinned quirk) and whether to measure the subscribe write-lock cost | user | low |
 | Correct the README option name `WithLockFreeHistoryOpt` to `WithLockFreeHistory` | user to approve | low |

@@ -25,19 +25,30 @@ No seams needed: the `Observer` interface senses every effect and the unexported
 | Module | Pinned behaviors | Test files | Gaps |
 |---|---|---|---|
 | `topic.go`, `subscription.go`, `history.go`, `topic_lockfree.go` | Option selection and precedence; nil observer; subscribe buffer sizes (1, 2x history cap, 0, custom); drop accounting; multi-message order; observer callback counts, callbacks run outside the topic lock and may re-enter it; `Shutdown`/`Close` incl. cancelled context and on topics with history; replay truncation to the subscriber buffer; unknown-channel `Unsubscribe`; use after `Close`; `PublishReliable` 100ms timeout, no blocking of `Subscribe`/`Publish`/`Unsubscribe` during a slow send, early wake-up on `Unsubscribe`, concurrent publish/unsubscribe/close without panic; subscription removal order; history recorded and replayed atomically with delivery; `WithLockFreeHistorySize` | `topic_test.go`, `lifecycle_test.go`, `reliable_test.go`, `topic_quirks_test.go`, `topic_lockfree_test.go`, `sharded_test.go`, `observer_test.go` | Mutation efficacy 98.2% (107 killed, 2 survived) after the Phase 4 consolidation. The two survivors are unobservable: the 99ms and 101ms variants of `reliableSendTimeout` |
-| `pubsub.go` | Not yet reviewed for pinning | `pubsub_test.go`, `sharded_test.go` | Observer no-op methods 0%; `Feed` 0% in coverage |
-| `filter.go` | Not yet reviewed | `filter_test.go` | Not yet reviewed |
-| `internal/topicstore` | Not yet reviewed | `store_test.go` | Coverage 82.6% |
-| `otelpubsub` | Not yet reviewed | `observer_test.go` | Coverage 97.1% |
-| `pkg/ringbuffer` | Not yet reviewed | `ringbuffer` tests | Coverage 93.5% |
+| `pubsub.go` | `Publish` and `PublishReliable` sum the topic and wildcard results (default and sharded); `Close` closes every subscriber channel; `AddFeeder`/`AddFeederReliable`/`FeedingFunc.Feed` deliver what a feeder emits and ignore nil tuples; the feeding loop exits when its feed closes, is nil, or its context is cancelled (live loop goroutines counted, serial tests); `NoopObserver`; publishing to `"*"` delivers twice (quirk) | `pubsub_contract_test.go`, `pubsub_quirks_test.go`, `pubsub_test.go`, `sharded_test.go` | Mutation efficacy 98.7% with `filter.go`; nothing open |
+| `filter.go` | `Merge` capacity (sum, unbuffered counts one), no inputs, closed inputs removed while others flow, full output drops, mismatched types skipped; `FilterChan` rejects and type-skips; `ApplyChan`/`ApplyChanWithMetrics` filtered and dropped counts, metrics object returned, unbuffered output drops without a waiting receiver | `filter_test.go` | One equivalent mutant (`Merge` capacity-one input) |
+| `internal/topicstore` | One contract run over `SimpleStore` and `ShardedStore`: `GetOrCreate` calls factory and `onCreated` once, `Shutdown` closes and removes all, cancelled context leaves everything open and stored, cancelled part way keeps exactly the unclosed topics, `Clear` removes without closing and leaves every shard usable, `DeleteTopic`, early `Range` exit, defensive skip of foreign entries, concurrent use | `store_contract_test.go`, `store_test.go` | Coverage 100%; efficacy 90.2%, all six survivors equivalent (see Equivalent Mutants) |
+| `otelpubsub` | Published, dropped and active-subscription values per topic in OpenTelemetry (read through a `ManualReader` installed in `TestMain`); publish, subscribe and unsubscribe counters in Prometheus; service-name meter scope and its default; observers sharing a registry accumulate on one series; conflicting collector falls back to the new counter; no Prometheus drop counter (fact) | `metrics_test.go`, `observer_test.go` | Coverage 100%; efficacy 96.3%, one equivalent survivor. Tests need a unique service name per run because the SDK accumulates across `-count` |
+| `pkg/ringbuffer` | `GetAll` is nil when empty and returns the most recent messages oldest-first at every fill level, across laps and at size one; `Len` grows to capacity and stays; sizes below one become one; `Push` panics on nil and on a slot type change (quirk) | `ringbuffer_contract_test.go`, `ringbuffer_test.go` | Coverage 96.8%; efficacy 83.3%, all seven survivors equivalent |
 
 ## Characterization Backlog
-- [ ] `pubsub.go` (churn 17): run mutation baseline and pin survivors (high)
-- [ ] `internal/topicstore` (82.6% coverage): pin uncovered branches (medium)
-- [ ] `filter.go` (churn 10): mutation baseline (medium)
-- [ ] `otelpubsub/observer.go` (churn 10): mutation baseline (low)
+- [x] Backlog emptied on 2026-12-18: every module has a Safety Net Map row and a mutation baseline. Add new items here when a module is changed without one.
+
+## Equivalent Mutants
+Mutants no test can distinguish from the original. Whole-module efficacy is 94.6% (296 killed, 17 lived, 1 not covered); all 18 are listed here.
+
+| Location | Mutation | Why no test can tell |
+|---|---|---|
+| `filter.go` `Merge` capacity | `cap(ch) > 0` to `> 1` | A capacity-one input adds 1 either way |
+| `topicstore` `numShards` | 16 to 15 or 17 | Only changes how topics spread over shards |
+| `topicstore` `ShardedStore.Shutdown` | early `return`, `len(unclosed) > 0` boundary, `return true` to `false`, dropped `append` | Once the context is cancelled every later topic is kept, so visiting them or stopping gives the same final state |
+| `otelpubsub` `registerOrReuseCounter` | skip the early `return counter` | The function returns `counter` at the end anyway |
+| `ringbuffer` `New` | `size <= 0` to `<= 1` | Size one maps to one |
+| `ringbuffer` `GetAll` | drop `startPos = 0` (two mutants) | It is the zero value already |
+| `ringbuffer` `GetAll` | `writePos - size` to `+` (two mutants) | Equal modulo the size |
+| `ringbuffer` `Len` | `count > size` boundary, branch removed, return zero (not covered) | `count` is capped at `size`, so the branch never runs |
+| `subscription.go` | `reliableSendTimeout` 99ms and 101ms | Unobservable at test timescales |
 
 ## CI Gates
 - `make verify` (lint, test, build)
 - `go test -race ./...`
-- Known intermittent failures on a loaded machine: `TestPubSub_AddFeedingFunc_Multiple`, `TestApplyChan_UnbufferedChannel` (both also fail on the pristine baseline; see Debt Ledger). Re-run before concluding a change broke them.
