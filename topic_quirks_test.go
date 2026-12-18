@@ -59,3 +59,37 @@ func TestTopic_Shutdown_QuirkCancelledContextKeepsSubscriptions(t *testing.T) {
 	topic.Close()
 	assert.True(t, isClosed(ch))
 }
+
+// QUIRK: history replay fills the new subscriber's buffer oldest-first and
+// silently discards what does not fit: the newest history messages are lost,
+// OnDrop is not called, and a subscriber with no buffer gets no replay at all.
+func TestTopic_SubscribeWithBuffer_QuirkReplayKeepsOldestAndDropsTheRest(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		bufferSize int
+		want       []any
+	}{
+		"unbuffered gets no replay": {0, nil},
+		"smaller than history":      {2, []any{"a", "b"}},
+		"as large as history":       {5, []any{"a", "b", "c", "d", "e"}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			obs := &recordingObserver{}
+			topic := NewTopic(WithTopicObserver(obs), WithHistory(5))
+			topic.Publish("a", "b", "c", "d", "e")
+
+			ch := topic.SubscribeWithBuffer(tc.bufferSize)
+
+			var got []any
+			for len(ch) > 0 {
+				got = append(got, <-ch)
+			}
+			assert.Equal(t, tc.want, got)
+			assert.Zero(t, obs.counts().Drops, "discarded replay messages are not reported to the observer")
+		})
+	}
+}
