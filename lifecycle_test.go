@@ -139,7 +139,7 @@ func TestTopic_Shutdown(t *testing.T) {
 		assert.Equal(t, 2, obs.counts().Unsubscribes)
 	})
 
-	t.Run("history topic Close delegates to the inner topic", func(t *testing.T) {
+	t.Run("Close closes the subscriptions of a topic with history", func(t *testing.T) {
 		t.Parallel()
 		topic := NewTopic(WithHistory(2))
 		ch := topic.Subscribe()
@@ -149,7 +149,7 @@ func TestTopic_Shutdown(t *testing.T) {
 		assert.True(t, isClosed(ch))
 	})
 
-	t.Run("history topic Shutdown delegates to the inner topic", func(t *testing.T) {
+	t.Run("Shutdown closes the subscriptions of a topic with lock-free history", func(t *testing.T) {
 		t.Parallel()
 		topic := NewTopic(WithLockFreeHistory(2))
 		ch := topic.Subscribe()
