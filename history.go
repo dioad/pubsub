@@ -7,7 +7,8 @@ import (
 	"github.com/dioad/pubsub/pkg/ringbuffer"
 )
 
-// historyStore defines the interface for message history storage.
+// historyStore defines the interface for message history storage. Besides
+// sliceHistory, *ringbuffer.RingBuffer satisfies it directly.
 type historyStore interface {
 	// Push adds a message to the history.
 	Push(msg any)
@@ -58,33 +59,6 @@ func (h *sliceHistory) Cap() int {
 	return h.size
 }
 
-// ringBufferHistory wraps a ringBuffer to implement historyStore.
-type ringBufferHistory struct {
-	rb *ringbuffer.RingBuffer
-}
-
-// newRingBufferHistory creates a new ring buffer-based history store.
-func newRingBufferHistory(size int) *ringBufferHistory {
-	return &ringBufferHistory{
-		rb: ringbuffer.New(size),
-	}
-}
-
-// Push adds a message to the history.
-func (h *ringBufferHistory) Push(msg any) {
-	h.rb.Push(msg)
-}
-
-// GetAll returns all messages in the history.
-func (h *ringBufferHistory) GetAll() []any {
-	return h.rb.GetAll()
-}
-
-// Cap returns the capacity of the history store.
-func (h *ringBufferHistory) Cap() int {
-	return h.rb.Cap()
-}
-
 // historyBurstFactor sizes a history subscription's buffer as a multiple of the
 // history capacity, leaving room for live messages that arrive during replay.
 const historyBurstFactor = 2
@@ -108,7 +82,7 @@ func newTopicWithHistory(o Observer, size int, name string) Topic {
 func newTopicWithLockFreeHistory(o Observer, size int, name string) Topic {
 	return &topicWithHistory{
 		topic:   newTopic(o, name),
-		history: newRingBufferHistory(size),
+		history: ringbuffer.New(size),
 	}
 }
 
