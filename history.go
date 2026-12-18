@@ -50,16 +50,6 @@ func (h *sliceHistory) Push(msg any) {
 	}
 }
 
-// GetAll returns all messages in the history.
-func (h *sliceHistory) GetAll() []any {
-	h.mu.RLock()
-	defer h.mu.RUnlock()
-
-	result := make([]any, len(h.history))
-	copy(result, h.history)
-	return result
-}
-
 // Version returns the number of messages ever pushed.
 func (h *sliceHistory) Version() uint64 {
 	h.mu.RLock()
