@@ -26,6 +26,9 @@ func newSubscription(size int) *subscription {
 	}
 }
 
+// reliableSendTimeout bounds how long PublishReliable waits on each subscriber.
+const reliableSendTimeout = 100 * time.Millisecond
+
 // sendFunc is a function type for sending a message to a subscription.
 // Returns true if the message was sent successfully.
 type sendFunc func(s *subscription, m any) bool
@@ -76,4 +79,22 @@ func (s *subscription) close() {
 	s.mu.Lock()
 	close(s.ch)
 	s.mu.Unlock()
+}
+
+// deliver sends every message to every subscription using send and returns the
+// number of successful deliveries and the messages that could not be delivered
+// (one entry per failed delivery).
+func deliver(subs []*subscription, msg []any, send sendFunc) (int, []any) {
+	successCount := 0
+	var drops []any
+	for _, m := range msg {
+		for _, sub := range subs {
+			if send(sub, m) {
+				successCount++
+			} else {
+				drops = append(drops, m)
+			}
+		}
+	}
+	return successCount, drops
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"sync"
-	"time"
 
 	"github.com/dioad/pubsub/pkg/ringbuffer"
 )
@@ -105,13 +104,8 @@ type pubsubTopic struct {
 	history historyStore
 }
 
-const (
-	// reliableSendTimeout bounds how long PublishReliable waits on each subscriber.
-	reliableSendTimeout = 100 * time.Millisecond
-
-	// defaultSubscriberBuffer is the buffer size used by Subscribe on a topic without history.
-	defaultSubscriberBuffer = 1
-)
+// defaultSubscriberBuffer is the buffer size used by Subscribe on a topic without history.
+const defaultSubscriberBuffer = 1
 
 // notifyPublish tells the observer about each message. It must be called
 // without the topic lock held so an observer may safely subscribe or
@@ -128,24 +122,6 @@ func (t *pubsubTopic) notifyDrops(drops []any) {
 	for _, m := range drops {
 		t.observer.OnDrop(t.name, m)
 	}
-}
-
-// deliver sends every message to every subscription using send and returns the
-// number of successful deliveries and the messages that could not be delivered
-// (one entry per failed delivery).
-func deliver(subs []*subscription, msg []any, send sendFunc) (int, []any) {
-	successCount := 0
-	var drops []any
-	for _, m := range msg {
-		for _, sub := range subs {
-			if send(sub, m) {
-				successCount++
-			} else {
-				drops = append(drops, m)
-			}
-		}
-	}
-	return successCount, drops
 }
 
 // Publish publishes a message to the topic.
